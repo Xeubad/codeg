@@ -26,7 +26,7 @@ use super::protocol::RawApp;
 /// codeg's own bundle identifier (`tauri.conf.json`), matched on any process
 /// so a second codeg — a development build next to the installed one — is as
 /// out of reach as this one.
-pub const CODEG_BUNDLE_ID: &str = "app.codeg";
+pub const CODEG_BUNDLE_ID: &str = crate::paths::BUNDLE_ID;
 
 /// The file names codeg's executable goes by, matched on any process's path
 /// for the same reason, where an application has no bundle identifier to

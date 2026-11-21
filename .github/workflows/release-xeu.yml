@@ -1,0 +1,124 @@
+name: Release (xeu)
+
+# Fork-only release pipeline. The upstream `release.yml` ships a six-platform
+# matrix that requires Apple notarisation secrets, a Tauri updater signing key
+# and Docker Hub credentials — none of which exist on a personal fork, so it
+# fails on the first missing secret. This workflow builds what a personal
+# build actually needs (a macOS arm64 .app + .dmg), signs it ad-hoc so it can
+# run locally, and attaches it to its own GitHub release.
+#
+# It never publishes updater artifacts: `createUpdaterArtifacts` is off in
+# tauri.conf.json and the updater endpoints are empty, so this build cannot
+# overwrite itself with an upstream release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (must match v<version>, e.g. v0.47.0-xeu.1). Empty = use current ref."
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*-xeu*"
+
+permissions:
+  contents: write
+
+env:
+  RUST_BACKTRACE: short
+  HUSKY: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: Build macOS arm64
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.tag }}" ]]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify tag matches the app version
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          if [[ "v${VERSION}" != "${TAG}" ]]; then
+            echo "::error::Tag ${TAG} does not match app version v${VERSION} (src-tauri/tauri.conf.json)"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Ad-hoc signing (`-`) needs no certificate: it makes the bundle's own
+      # code signature consistent, which is what keeps the Helper app and the
+      # embedded sidecars launchable on the machine that built it. A downloaded
+      # build still needs the usual first-launch approval (right-click → Open,
+      # or `xattr -dr com.apple.quarantine <app>`), which is fine for personal
+      # use and impossible to avoid without a paid Developer ID.
+      - name: Build app
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: pnpm tauri build --target aarch64-apple-darwin --bundles app
+
+      # `--bundles dmg` is deliberately NOT used: Tauri's dmg step drives Finder
+      # through AppleScript to lay out the window, and that AppleEvent times out
+      # on a headless/slow Finder (`bundle_dmg.sh ... AppleEvent timed out
+      # (-1712)`). hdiutil builds the same image without talking to Finder.
+      - name: Package (app zip + dmg)
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/codeg-xeu.app"
+          test -d "$APP" || { echo "::error::$APP not found"; ls -R src-tauri/target/aarch64-apple-darwin/release/bundle; exit 1; }
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/codeg-xeu_${VERSION}_aarch64.app.zip"
+          hdiutil create -volname "codeg-xeu" -srcfolder "$APP" -ov -format UDZO "dist/codeg-xeu_${VERSION}_aarch64.dmg"
+          shasum -a 256 dist/* > dist/SHA256SUMS.txt
+          ls -lh dist
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: codeg-xeu ${{ steps.meta.outputs.version }}
+          draft: true
+          prerelease: true
+          generate_release_notes: true
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

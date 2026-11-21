@@ -153,8 +153,8 @@ pub fn level(global: &GlobalArgs, env: &Env) -> Result<Level, Failure> {
         });
     }
     let dirs = match &env.platform_data_dir {
-        // The desktop's (`app.codeg`, its bundle identifier) and the server's.
-        Some(base) => vec![base.join("app.codeg"), base.join("codeg")],
+        // The desktop's (its bundle identifier) and the server's.
+        Some(base) => vec![base.join(crate::paths::BUNDLE_ID), base.join("codeg")],
         None => Vec::new(),
     };
     Ok(Level::DataDirs {
