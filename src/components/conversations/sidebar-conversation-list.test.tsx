@@ -544,19 +544,42 @@ describe("SidebarConversationList — folder drag gesture", () => {
     store.tabSpec = []
     // Fixed geometry: viewport / drag surface anchored at top=0 and tall enough
     // that the test pointer Ys stay clear of the autoscroll edges.
+    // Folder rows are stacked 32px apart, in DOM order, so a pointer Y picks a
+    // real row: the drag now measures the live list instead of a collapsed
+    // surface, and a single shared rect would make every row identical.
     rectSpy = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue({
-        top: 0,
-        bottom: 600,
-        left: 0,
-        right: 200,
-        width: 200,
-        height: 600,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect)
+      .mockImplementation(function (this: HTMLElement) {
+        const rows = Array.from(
+          document.querySelectorAll("[data-folder-id]")
+        ) as HTMLElement[]
+        const index = rows.indexOf(this)
+        if (index >= 0) {
+          return {
+            top: index * 32,
+            bottom: (index + 1) * 32,
+            left: 0,
+            right: 200,
+            width: 200,
+            height: 32,
+            x: 0,
+            y: index * 32,
+            toJSON: () => ({}),
+          } as DOMRect
+        }
+        // Everything else (the scroll viewport, the list root) is a tall box.
+        return {
+          top: 0,
+          bottom: 600,
+          left: 0,
+          right: 200,
+          width: 200,
+          height: 600,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      })
   })
 
   afterEach(() => {
@@ -576,13 +599,23 @@ describe("SidebarConversationList — folder drag gesture", () => {
     return el
   }
 
-  // Press folder 1, cross the 6px threshold (mounts the collapsed surface), then
-  // move to y=40 → slot floor(40/32)=1 (a MIDDLE slot, distinct from the
+  // A reorder only arms after the pointer RESTS on the row (long press), so
+  // every drag case advances past that window before it moves. 400 > the
+  // 350ms arm delay.
+  function restOnRow() {
+    act(() => {
+      vi.advanceTimersByTime(400)
+    })
+  }
+
+  // Press folder 1, rest until the reorder arms (mounts the collapsed surface),
+  // then move to y=40 → slot floor(40/32)=1 (a MIDDLE slot, distinct from the
   // bottom-clamp value the old bug produced), i.e. order [1,2,3] → [2,1,3].
   function dragFolderOneToSlotOne() {
     act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
-    // Threshold crossing flips into drag mode. The surface is not mounted yet,
-    // so this move must NOT retarget (the regression Codex flagged).
+    restOnRow()
+    // Arming flips into drag mode. The surface is not mounted yet, so this move
+    // must NOT retarget (the regression Codex flagged).
     act(() => firePointer(window, "pointermove", { clientY: 120 }))
     // Surface mounted now → retarget to slot 1.
     act(() => firePointer(window, "pointermove", { clientY: 40 }))
@@ -627,15 +660,73 @@ describe("SidebarConversationList — folder drag gesture", () => {
     ])
   })
 
-  it("does not reorder when released right after crossing the threshold (before the surface can retarget)", async () => {
+  it("does not reorder when the drag arms but the pointer never moves", async () => {
     render(tree())
     act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
-    // Cross the threshold from a 'scrolled' position, then release immediately.
-    // The collapsed surface mounts only after this move, so there is no valid
-    // target yet — the old viewport-fallback would have bottom-clamped here.
-    act(() => firePointer(window, "pointermove", { clientY: 200 }))
+    restOnRow()
+    // Armed (the surface is up) but no slot was ever targeted: releasing must
+    // leave the order alone — arming alone is not a move.
     await act(async () => {
-      firePointer(window, "pointerup", { clientY: 200 })
+      firePointer(window, "pointerup", { clientY: 100 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+  })
+
+  it("ignores a move that starts before the long press completes", async () => {
+    render(tree())
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    // 20px of travel inside the arm window: the user is clicking or scrolling,
+    // not reordering, so the gesture is abandoned instead of hijacked.
+    act(() => firePointer(window, "pointermove", { clientY: 120 }))
+    restOnRow()
+    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 40 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+  })
+
+  it("cancels the drop when the pointer leaves the folder column", async () => {
+    render(tree())
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    restOnRow()
+    // A real target first, so the assertion below is about the cancel and not
+    // about a gesture that never targeted anything.
+    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    // x=400 is past the mocked surface's right edge (200): the pointer is over
+    // the chat pane, not the folder column.
+    act(() => firePointer(window, "pointermove", { clientY: 40, clientX: 400 }))
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 40, clientX: 400 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+  })
+
+  it("resumes targeting after the pointer comes back into the column", async () => {
+    render(tree())
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    restOnRow()
+    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    act(() => firePointer(window, "pointermove", { clientY: 40, clientX: 400 }))
+    act(() => firePointer(window, "pointermove", { clientY: 40, clientX: 20 }))
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 40, clientX: 20 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledWith([
+      { kind: "folder", id: 2, groupId: null },
+      { kind: "folder", id: 1, groupId: null },
+      { kind: "folder", id: 3, groupId: null },
+    ])
+  })
+
+  it("treats a press released before the long press completes as a plain click", async () => {
+    render(tree())
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    act(() => {
+      vi.advanceTimersByTime(100) // < 350ms
+    })
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 100 })
     })
     expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
   })
@@ -773,6 +864,7 @@ describe("SidebarConversationList — sticky folder header overlay", () => {
         toJSON: () => ({}),
       } as DOMRect)
     try {
+      vi.useFakeTimers()
       virtuaCtl.scrollOffset = 40 // overlay shows folder 1
       render(tree())
       expect(headerCount(1)).toBe(2) // suppressed in-list + overlay
@@ -783,12 +875,18 @@ describe("SidebarConversationList — sticky folder header overlay", () => {
         document.querySelector('[data-folder-id="2"]') as HTMLElement
       ).parentElement as HTMLElement
       act(() => firePointer(grip, "pointerdown", { clientY: 100 }))
-      act(() => firePointer(window, "pointermove", { clientY: 120 })) // cross 6px
+      // A reorder arms only after the long press; without this the move below
+      // would be read as a stray click-drag and abandoned.
+      act(() => {
+        vi.advanceTimersByTime(400)
+      })
+      act(() => firePointer(window, "pointermove", { clientY: 120 }))
       // Virtualizer unmounted → drag surface shows each folder once, overlay gone.
       expect(headerCount(1)).toBe(1)
       act(() => firePointer(window, "pointercancel", { clientY: 120 }))
     } finally {
       rectSpy.mockRestore()
+      vi.useRealTimers()
     }
   })
 })

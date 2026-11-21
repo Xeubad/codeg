@@ -390,55 +390,42 @@ describe("buildDragSlots", () => {
     ])
   })
 
-  it("expands every group when dragging a folder, even a collapsed one", () => {
+  it("lists FOLDER rows only when dragging a folder — no group heading", () => {
     const slots = buildDragSlots(layout, { kind: "folder", id: 1 })
     expect(slots.map((s) => s.render)).toEqual([
       { kind: "folder", id: 1, depth: 0 },
-      { kind: "group", id: 7 },
+      // Members of a collapsed group are still listed: the gesture is a
+      // vertical move inside one column of folders, and a heading row would be
+      // a destination of its own rather than a position in that column.
       { kind: "folder", id: 5, depth: 1 },
       { kind: "folder", id: 6, depth: 1 },
       { kind: "folder", id: 9, depth: 0 },
-      { kind: "group", id: 8 },
     ])
   })
 
-  it("makes a group's own heading the drop-into-it target", () => {
-    // Also the ONLY way into an empty group (8) or a collapsed one.
+  it("targets a member slot at its position inside its group", () => {
     const slots = buildDragSlots(layout, { kind: "folder", id: 1 })
     expect(slots[1].target).toEqual({ groupId: 7, index: 0 })
-    expect(slots[5].target).toEqual({ groupId: 8, index: 0 })
+    expect(slots[2].target).toEqual({ groupId: 7, index: 1 })
+    // Top-level rows keep top-level indices, so the flat surface still maps a
+    // row back to the exact slot it came from.
+    expect(slots[0].target).toEqual({ groupId: null, index: 0 })
+    expect(slots[3].target).toEqual({ groupId: null, index: 2 })
   })
 
-  it("targets a member slot at its position inside the group", () => {
+  it("never emits an ungroup zone — leaving the column is the cancel", () => {
+    for (const id of [1, 5]) {
+      const slots = buildDragSlots(layout, { kind: "folder", id })
+      expect(slots.every((s) => s.render.kind === "folder")).toBe(true)
+    }
+  })
+
+  it("still expands a group into nothing when it is empty", () => {
+    // Group 8 has no members, so a folder drag has no row for it at all — the
+    // drop target for "into that group" is gone by design (release outside the
+    // column cancels instead).
     const slots = buildDragSlots(layout, { kind: "folder", id: 1 })
-    expect(slots[2].target).toEqual({ groupId: 7, index: 0 })
-    expect(slots[3].target).toEqual({ groupId: 7, index: 1 })
-  })
-
-  it("adds a trailing ungroup zone only for a folder inside a group", () => {
-    const grouped = buildDragSlots(layout, { kind: "folder", id: 5 })
-    expect(grouped[grouped.length - 1]).toEqual({
-      render: { kind: "ungroup" },
-      target: { groupId: null, index: layout.top.length },
-    })
-    // A top-level folder already has plenty of top-level rows to aim at, and a
-    // "remove from group" row would be a lie there.
-    const loose = buildDragSlots(layout, { kind: "folder", id: 1 })
-    expect(loose.some((s) => s.render.kind === "ungroup")).toBe(false)
-  })
-
-  it("routes a drop on the ungroup zone to the end of the top level", () => {
-    const slots = buildDragSlots(layout, { kind: "folder", id: 5 })
-    const ungroup = slots[slots.length - 1]
-    const next = applyLayoutMove(
-      layout,
-      { kind: "folder", id: 5 },
-      ungroup.target.groupId,
-      ungroup.target.index
-    )
-    const top = topOf(next)
-    expect(top[top.length - 1]).toBe("folder:5")
-    expect(next.membersByGroup.get(7)).toEqual([6])
+    expect(slots.some((s) => s.render.kind === "group")).toBe(false)
   })
 })
 

@@ -157,16 +157,25 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
   )
 
   const row = (
-    <div className={cn("relative h-[2rem]", isDragging && "opacity-60")}>
+    <div
+      className={cn(
+        "relative h-[2rem]",
+        // Lifted, not faded: the grabbed row already sits on the drop slot, so
+        // the highlight IS the "it will land here" marker.
+        isDragging && "z-10"
+      )}
+    >
       <div
         onPointerDown={(e) => onGripPointerDown?.(groupId, e)}
         className={cn(
           "group flex h-[1.9375rem] w-full items-center",
           "rounded-full",
           "transition-colors duration-150",
+          // Idle is a click target (expand/collapse); a reorder needs a long
+          // press, so the grab hand would be a lie.
           isDragging
-            ? "cursor-grabbing"
-            : "cursor-grab hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
+            ? "cursor-grabbing bg-sidebar-primary/15 ring-2 ring-sidebar-primary/70 shadow-[0_8px_20px_-6px_rgba(0,0,0,0.45)]"
+            : "cursor-pointer hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
         )}
       >
         <button
@@ -177,7 +186,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
             "relative flex h-full min-w-0 flex-1 items-center pr-[0.5rem] outline-none",
             "rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             "text-sidebar-foreground",
-            isDragging ? "cursor-grabbing" : "cursor-grab"
+            isDragging ? "cursor-grabbing" : "cursor-pointer"
           )}
           style={{
             paddingLeft: "calc(var(--conv-rail-axis) + 0.875rem)",
@@ -189,7 +198,10 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
           <SubsessionAncestorRails depth={0} />
           <span
             aria-hidden
-            className="pointer-events-none absolute flex items-center justify-center text-muted-foreground/75"
+            className={cn(
+              "pointer-events-none absolute flex items-center justify-center",
+              isDragging ? "text-sidebar-primary" : "text-muted-foreground/75"
+            )}
             style={{
               top: "50%",
               left: "var(--conv-rail-axis)",
@@ -214,7 +226,11 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
               style={titleTint}
               className={cn(
                 "min-w-0 flex-shrink truncate text-left text-[0.875rem] font-normal",
-                titleTint ? "folder-title-tint" : "text-sidebar-foreground/75"
+                titleTint
+                  ? "folder-title-tint"
+                  : isDragging
+                    ? "text-sidebar-foreground"
+                    : "text-sidebar-foreground/75"
               )}
             >
               {name}

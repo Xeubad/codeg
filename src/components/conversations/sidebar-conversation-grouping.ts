@@ -831,8 +831,6 @@ export interface DragSlot {
   render:
     | { kind: "folder"; id: number; depth: number }
     | { kind: "group"; id: number }
-    /** The trailing "move out of the group" drop zone. */
-    | { kind: "ungroup" }
   target: { groupId: number | null; index: number }
 }
 
@@ -843,17 +841,13 @@ export interface DragSlot {
  * - Dragging a GROUP: one row per top-level entry, groups collapsed to their
  *   heading. Groups never nest, so every drop is a top-level reposition and the
  *   members travel along without ever being drop targets themselves.
- * - Dragging a FOLDER: top-level entries, with every group EXPANDED to show its
- *   members — even a group that is collapsed in the real list, since otherwise a
- *   collapsed group's interior would be unreachable. A drop on a group's own
- *   heading means "into this group, at the top", which is also the only way into
- *   an empty group.
- *
- * A folder dragged out of a group gets a trailing drop zone, because a workspace
- * where every folder lives in some group would otherwise have no top-level row
- * to aim at. It is omitted for a folder already at the top level, where it would
- * duplicate a row that already exists (and where its "remove from group" label
- * would be a lie).
+ * - Dragging a FOLDER: FOLDER rows only. Every group is expanded to its members
+ *   but contributes no row of its own, and there is no trailing "move out of the
+ *   group" zone — the gesture is a vertical move inside one column of folders,
+ *   and a group heading or an ungroup zone would each be a different
+ *   destination rather than a position in that column. A member row keeps its
+ *   group id in `target` (and its indent in `depth`), so a move made inside a
+ *   group still lands inside that group.
  */
 export function buildDragSlots(
   layout: SidebarLayout,
@@ -881,10 +875,6 @@ export function buildDragSlots(
       })
       return
     }
-    slots.push({
-      render: { kind: "group", id: entry.id },
-      target: { groupId: entry.id, index: 0 },
-    })
     const members = layout.membersByGroup.get(entry.id) ?? []
     members.forEach((memberId, memberIndex) => {
       slots.push({
@@ -894,12 +884,6 @@ export function buildDragSlots(
     })
   })
 
-  if (locateEntry(layout, dragged)?.groupId != null) {
-    slots.push({
-      render: { kind: "ungroup" },
-      target: { groupId: null, index: layout.top.length },
-    })
-  }
   return slots
 }
 
