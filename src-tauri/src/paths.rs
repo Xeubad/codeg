@@ -14,6 +14,14 @@
 
 use std::path::{Path, PathBuf};
 
+/// The bundle identifier this build ships with — `identifier` in
+/// `tauri.conf.json`, and therefore the directory name Tauri's `app_data_dir()`
+/// (and `data_local_dir()`) puts this app's state in. Forked builds change the
+/// id so their data, caches and CLI endpoint never collide with an installed
+/// upstream codeg; every hard-coded lookup goes through this constant so the
+/// two cannot drift.
+pub const BUNDLE_ID: &str = "app.codeg.xeu";
+
 const CODEG_DIR_NAME: &str = ".codeg";
 const PETS_DIR_NAME: &str = "pets";
 const BROWSER_PROFILES_DIR_NAME: &str = "browser-profiles";

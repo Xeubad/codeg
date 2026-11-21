@@ -3,7 +3,12 @@ name: Release
 on:
   push:
     tags:
+      # The upstream six-platform release. `!v*-xeu*` keeps this fork's own
+      # builds out of it: a personal build has no Apple notarisation secrets and
+      # no updater signing key, so it would fail here. Those go through
+      # `release-xeu.yml` instead.
       - "v*.*.*"
+      - "!v*-xeu*"
 
 env:
   RUST_BACKTRACE: short

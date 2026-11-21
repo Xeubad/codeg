@@ -38,7 +38,7 @@ pub(crate) fn cache_dir() -> Result<PathBuf, AcpError> {
     }
     let base = dirs::data_local_dir()
         .ok_or_else(|| AcpError::DownloadFailed("cannot determine data directory".into()))?;
-    Ok(base.join("app.codeg").join("acp-binaries"))
+    Ok(base.join(crate::paths::BUNDLE_ID).join("acp-binaries"))
 }
 
 /// The pre-relocation root, when it is a DIFFERENT directory that still exists.
