@@ -33,6 +33,7 @@ pub(crate) mod backups;
 pub mod commands;
 pub(crate) mod copies;
 pub(crate) mod fsio;
+pub(crate) mod index_block;
 pub(crate) mod legacy;
 pub mod link;
 pub(crate) mod lock;

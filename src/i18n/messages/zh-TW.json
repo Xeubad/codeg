@@ -764,6 +764,13 @@
     "emptyNoAgent": "暫無可用 Agent。",
     "configManagement": "配置管理",
     "envVars": "環境變數",
+    "skillsIndex": {
+      "label": "把已安裝技能寫入指令檔",
+      "hint": "在上面那個檔案末尾追加一段自動生成的技能清單（名稱 + 描述），這個 agent 不用等你用斜線點名也知道裝了哪些技能。關掉時這段會被完整刪除。",
+      "enabledToast": "技能清單已寫入",
+      "disabledToast": "技能清單已移除",
+      "failedToast": "更新技能清單失敗：{message}"
+    },
     "systemInstructions": {
       "label": "系統級提示詞",
       "hint": "設定此 Agent 的全域系統級提示詞，並儲存至其全域指令檔案。",

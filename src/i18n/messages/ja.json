@@ -764,6 +764,13 @@
     "emptyNoAgent": "利用可能なエージェントがありません。",
     "configManagement": "設定管理",
     "envVars": "環境変数",
+    "skillsIndex": {
+      "label": "List installed skills in the instructions file",
+      "hint": "Appends a generated list of skill names and descriptions to the file above, so this agent knows what is installed without a slash command. Turning this off removes the block.",
+      "enabledToast": "Skills index written",
+      "disabledToast": "Skills index removed",
+      "failedToast": "Could not update the skills index: {message}"
+    },
     "systemInstructions": {
       "label": "システム指示",
       "hint": "このエージェントのグローバルなシステム指示を設定し、グローバル指示ファイルに保存します。",

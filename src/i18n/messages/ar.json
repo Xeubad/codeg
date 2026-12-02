@@ -764,6 +764,13 @@
     "emptyNoAgent": "لا يوجد وكيل متاح.",
     "configManagement": "إدارة الإعدادات",
     "envVars": "متغيرات البيئة",
+    "skillsIndex": {
+      "label": "List installed skills in the instructions file",
+      "hint": "Appends a generated list of skill names and descriptions to the file above, so this agent knows what is installed without a slash command. Turning this off removes the block.",
+      "enabledToast": "Skills index written",
+      "disabledToast": "Skills index removed",
+      "failedToast": "Could not update the skills index: {message}"
+    },
     "systemInstructions": {
       "label": "تعليمات النظام",
       "hint": "اضبط تعليمات النظام العامة لهذا الوكيل واحفظها في ملف تعليماته العام.",

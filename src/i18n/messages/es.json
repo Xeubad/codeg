@@ -764,6 +764,13 @@
     "emptyNoAgent": "No hay agentes disponibles.",
     "configManagement": "Gestión de configuración",
     "envVars": "Variables de entorno",
+    "skillsIndex": {
+      "label": "List installed skills in the instructions file",
+      "hint": "Appends a generated list of skill names and descriptions to the file above, so this agent knows what is installed without a slash command. Turning this off removes the block.",
+      "enabledToast": "Skills index written",
+      "disabledToast": "Skills index removed",
+      "failedToast": "Could not update the skills index: {message}"
+    },
     "systemInstructions": {
       "label": "Instrucciones del sistema",
       "hint": "Configura las instrucciones globales del sistema para este agente y guárdalas en su archivo global de instrucciones.",

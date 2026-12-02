@@ -9592,7 +9592,7 @@ pub(crate) fn load_agent_system_instructions(
 /// `shown_path` is the file the panel displayed (the `system_instructions_file_path`
 /// it was given); the write goes there, and only when it is one of the
 /// agent's own instruction files. Without it the file is resolved afresh.
-fn persist_agent_system_instructions(
+pub(crate) fn persist_agent_system_instructions(
     agent_type: AgentType,
     content: &str,
     shown_path: Option<&str>,
@@ -9610,9 +9610,66 @@ fn persist_agent_system_instructions(
     write_instructions_file(&path, content)
 }
 
+/// The current text of the agent's global instructions file, or an empty string
+/// when the file does not exist yet.
+///
+/// A file that exists but is not valid UTF-8 is an ERROR, not an empty string:
+/// the panel showed nothing for it and the managed block would silently replace
+/// whatever is in there (the same rule `write_instructions_file` applies on the
+/// save path).
+pub(crate) fn read_instructions_text(agent_type: AgentType) -> Result<String, AcpError> {
+    let Some(path) = agent_system_instructions_path(agent_type) else {
+        return Err(AcpError::protocol(
+            "this agent has no global instructions file",
+        ));
+    };
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(AcpError::protocol(format!(
+            "instructions file {} is not valid UTF-8; leaving it untouched",
+            path.display()
+        ))),
+        Err(e) => Err(AcpError::protocol(format!(
+            "failed to read instructions file {}: {e}",
+            path.display()
+        ))),
+    }
+}
+
+/// Whether the generated skills index is written into this agent's own global
+/// instructions file. Off unless the user opts in.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_get_skills_index_enabled(
+    agent_type: AgentType,
+    db: State<'_, AppDatabase>,
+) -> Result<bool, AppCommandError> {
+    // An agent with no instructions file codeg may edit can never have the
+    // index, whatever is stored for it.
+    if !crate::skills::index_block::is_supported(agent_type) {
+        return Ok(false);
+    }
+    crate::skills::index_block::is_enabled(&db.conn, agent_type).await
+}
+
+/// Turn the index on/off for one agent and immediately rewrite that agent's
+/// file, so the switch and the file never disagree.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_set_skills_index_enabled(
+    agent_type: AgentType,
+    enabled: bool,
+    db: State<'_, AppDatabase>,
+) -> Result<bool, AppCommandError> {
+    crate::skills::index_block::set_enabled(&db.conn, agent_type, enabled).await?;
+    crate::skills::index_block::rebuild_for_agent(&db.conn, agent_type).await?;
+    Ok(enabled)
+}
+
 /// The file a save writes: the one the panel showed when it is among the
 /// agent's `candidates`, else (nothing shown) the `resolved` one.
-fn instructions_write_target(
+pub(crate) fn instructions_write_target(
     resolved: PathBuf,
     candidates: Vec<PathBuf>,
     shown_path: Option<&str>,

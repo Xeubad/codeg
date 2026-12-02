@@ -79,6 +79,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { SkillsIndexToggle } from "@/components/settings/skills-index-toggle"
 import { Textarea } from "@/components/ui/textarea"
 import {
   Combobox,
@@ -9248,6 +9249,12 @@ export function AcpAgentSettings() {
                       </div>
                     )
                   })()}
+
+                {/* Off unless opted in: the block lands in the file above,
+                    which belongs to the user and the agent. */}
+                {selectedAgent.system_instructions_file_path && (
+                  <SkillsIndexToggle agentType={selectedAgent.agent_type} />
+                )}
 
                 {selectedAgent.agent_type === "codex" ? (
                   <div className="space-y-3 rounded-md border bg-muted/10 p-3">

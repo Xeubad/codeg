@@ -1635,6 +1635,28 @@ export async function acpListAgentSkills(params: {
   })
 }
 
+/** Does this agent's global instructions file carry the generated skills
+ *  index? Off until the user turns it on (the file is theirs and the agent's). */
+export async function acpGetSkillsIndexEnabled(params: {
+  agentType: AgentType
+}): Promise<boolean> {
+  return getTransport().call("acp_get_skills_index_enabled", {
+    agentType: params.agentType,
+  })
+}
+
+/** Turn the skills index on/off; the backend rewrites that agent's file in the
+ *  same call, so the switch and the file never disagree. */
+export async function acpSetSkillsIndexEnabled(params: {
+  agentType: AgentType
+  enabled: boolean
+}): Promise<boolean> {
+  return getTransport().call("acp_set_skills_index_enabled", {
+    agentType: params.agentType,
+    enabled: params.enabled,
+  })
+}
+
 /**
  * The skills an agent's sessions can load, for the composer menus. For
  * OpenCode that is every skill it reads (`.claude` folders and the folders

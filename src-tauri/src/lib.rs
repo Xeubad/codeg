@@ -962,7 +962,27 @@ mod tauri_app {
                 {
                     let emitter =
                         crate::web::event_bridge::EventEmitter::from_app(app.handle());
-                    tauri::async_runtime::spawn(crate::skills::startup::run(emitter));
+                    // The skills index is written only AFTER that startup pass:
+                    // it lists what the agents' skill directories actually
+                    // expose, and the pass is what puts crash-left links back.
+                    let index_conn = app.state::<db::AppDatabase>().conn.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::skills::startup::run(emitter).await;
+                        crate::skills::index_block::rebuild_all(&index_conn).await;
+                    });
+                }
+
+                // Recompute the index whenever the engine announces a change
+                // (install, link, adopt, remove, a pack landing). The rebuild is
+                // debounced: one pack install emits one event per skill.
+                {
+                    use tauri::Listener;
+                    let index_conn = app.state::<db::AppDatabase>().conn.clone();
+                    app.listen(crate::skills::model::SKILLS_CHANGED_EVENT, move |_| {
+                        tauri::async_runtime::spawn(crate::skills::index_block::schedule_rebuild(
+                            index_conn.clone(),
+                        ));
+                    });
                 }
 
                 // Reclaim orphaned chat scratch dirs (pre-send drafts that never
@@ -2229,6 +2249,8 @@ mod tauri_app {
                 crate::commands::custom_agents::acp_add_registry_agent,
                 crate::commands::custom_agents::acp_current_platform,
                 acp_commands::skill_page::acp_list_agent_skills,
+                acp_commands::acp_get_skills_index_enabled,
+                acp_commands::acp_set_skills_index_enabled,
                 acp_commands::acp_list_agent_runtime_skills,
                 acp_commands::acp_read_agent_skill,
                 acp_commands::skill_page::acp_save_agent_skill,
