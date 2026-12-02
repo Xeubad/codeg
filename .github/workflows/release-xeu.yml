@@ -33,7 +33,10 @@ env:
 jobs:
   build-macos:
     name: Build macOS arm64
-    runs-on: macos-14
+    # `macos-14` resolves to a runner configuration this repository does not
+    # have; `macos-latest` is the label the upstream workflows use and works
+    # here. The arm64 target is cross-compiled, so an x64 host is fine.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
