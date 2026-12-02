@@ -33,10 +33,11 @@ env:
 jobs:
   build-macos:
     name: Build macOS arm64
-    # `macos-14` resolves to a runner configuration this repository does not
-    # have; `macos-latest` is the label the upstream workflows use and works
-    # here. The arm64 target is cross-compiled, so an x64 host is fine.
-    runs-on: macos-latest
+    # `macos-latest` now resolves to an arm64 runner whose pool is frequently
+    # exhausted ("job was not acquired by Runner of type hosted"). The app's
+    # arm64 target is cross-compiled, so an explicit Intel image is both
+    # available and correct here.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
