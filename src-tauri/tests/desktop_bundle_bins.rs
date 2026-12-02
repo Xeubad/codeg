@@ -57,7 +57,7 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
         .unwrap();
     assert_eq!(
         manifest["package"]["default-run"].as_str(),
-        Some("codeg"),
+        Some("codeg-xeu"),
         "the binary tauri build bundles as the app"
     );
     let defaults = strings(manifest["features"].get("default"));
@@ -66,7 +66,7 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
     let mut others = 0;
     for bin in bins {
         let name = bin["name"].as_str().unwrap();
-        if name == "codeg" {
+        if name == "codeg-xeu" {
             continue;
         }
         others += 1;

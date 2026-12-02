@@ -2,6 +2,9 @@
 
 This file provides guidance to Code Agent when working with code in this repository.
 
+> **本仓库是 Xeubad 的个人 fork（`codeg-xeu`）。改任何代码前先读 `XEU.md`。**
+> 身份类改动（identifier / productName / 版本号 / release 流水线）只留本地，绝不进上游 PR。
+
 ## 项目概述
 
 Codeg（Code Generation）是一个多智能体编码工作台，它将多个智能体（Claude Code、Codex CLI、OpenCode、Gemini CLI、OpenClaw、Cline 等）统一到一个工作区中，支持会话聚合和多智能体协作，支持桌面安装，服务器/Docker 部署。

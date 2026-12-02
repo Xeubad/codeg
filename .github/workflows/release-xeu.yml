@@ -92,22 +92,49 @@ jobs:
       - name: Build app
         env:
           APPLE_SIGNING_IDENTITY: "-"
+          # Updater signing: without these the build refuses to emit the
+          # .app.tar.gz the in-app updater downloads.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm tauri build --target aarch64-apple-darwin --bundles app
 
       # `--bundles dmg` is deliberately NOT used: Tauri's dmg step drives Finder
       # through AppleScript to lay out the window, and that AppleEvent times out
       # on a headless/slow Finder (`bundle_dmg.sh ... AppleEvent timed out
       # (-1712)`). hdiutil builds the same image without talking to Finder.
-      - name: Package (app zip + dmg)
+      - name: Package (zip + dmg + updater)
         shell: bash
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           APP="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/codeg-xeu.app"
+          BUNDLE="$(dirname "$APP")"
           test -d "$APP" || { echo "::error::$APP not found"; ls -R src-tauri/target/aarch64-apple-darwin/release/bundle; exit 1; }
+          test -f "$BUNDLE/codeg-xeu.app.tar.gz" || { echo "::error::updater artifact missing (is createUpdaterArtifacts on?)"; ls -l "$BUNDLE"; exit 1; }
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/codeg-xeu_${VERSION}_aarch64.app.zip"
           hdiutil create -volname "codeg-xeu" -srcfolder "$APP" -ov -format UDZO "dist/codeg-xeu_${VERSION}_aarch64.dmg"
+          cp "$BUNDLE/codeg-xeu.app.tar.gz" "dist/codeg-xeu_${VERSION}_aarch64.app.tar.gz"
+          python3 - "$VERSION" "$TAG" "$(cat "$BUNDLE/codeg-xeu.app.tar.gz.sig")" <<'PY'
+          import datetime, json, os, sys
+          version, tag, signature = sys.argv[1], sys.argv[2], sys.argv[3]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          doc = {
+              "version": version,
+              "notes": f"codeg-xeu {version}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "darwin-aarch64": {
+                      "signature": signature.strip(),
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/codeg-xeu_{version}_aarch64.app.tar.gz",
+                  }
+              },
+          }
+          with open("dist/latest.json", "w") as handle:
+              json.dump(doc, handle, ensure_ascii=False, indent=2)
+          print(json.dumps(doc, indent=2))
+          PY
           shasum -a 256 dist/* > dist/SHA256SUMS.txt
           ls -lh dist
 
@@ -116,8 +143,8 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: codeg-xeu ${{ steps.meta.outputs.version }}
-          draft: true
-          prerelease: true
+          draft: false
+          prerelease: false
           generate_release_notes: true
           files: dist/*
         env:

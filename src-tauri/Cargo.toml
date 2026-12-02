@@ -4,7 +4,7 @@ version = "0.47.0-xeu.1"
 description = "Agent Code Generation App"
 authors = ["feitao"]
 edition = "2021"
-default-run = "codeg"
+default-run = "codeg-xeu"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -85,7 +85,7 @@ browser-child = ["dep:tauri-runtime-wry", "dep:webview2-com", "dep:windows"]
 browser-smoke = []
 
 [[bin]]
-name = "codeg"
+name = "codeg-xeu"
 path = "src/main.rs"
 required-features = ["tauri-runtime"]
 
@@ -364,3 +364,16 @@ temp-env = { version = "0.3", features = ["async_closure"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }
 insta = { version = "1", features = ["json", "redactions"] }
 axum-test = { version = "17", features = ["ws"] }
+
+# ── Build size ─────────────────────────────────────────────────────────────
+# The default `debug = 2` writes full type and variable records into every
+# rlib: one `codeg_lib` debug artifact weighed 1.6 GB and `target/debug` grew to
+# 34 GB. Line tables keep panic backtraces readable (file:line) while dropping
+# most of that. Dependencies get no debug info at all — they are not ours to
+# debug, and they are the bulk of the tree. Incremental stays ON: it is what
+# keeps `pnpm dev` rebuilds fast.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

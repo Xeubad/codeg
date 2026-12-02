@@ -68,3 +68,4 @@ src-tauri/binaries/
 
 # local packaging output (release-xeu.yml builds this in CI)
 /dist
+.alma-snapshots

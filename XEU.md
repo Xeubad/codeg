@@ -1,0 +1,127 @@
+# XEU.md — 本 fork 的本地规则
+
+> **给所有 coding agent：改这个仓库之前先读完这一页。**
+> 这里是 `Xeubad/codeg` 的个人定制版（`codeg-xeu`），不是上游。上游是 `spacering-net/codeg`。
+
+## 一句话主线
+
+**纯自用 fork**：发布与更新全部走本仓库（GitHub Actions + 程序内更新），不向上游提 PR。
+上游只用来「拉取更新 → 本地合并」。
+
+## 身份文件 vs 功能文件
+
+判断口诀：**改行为 → 可以给上游；改"我是谁" → 只有本地。**
+当前不向上游提 PR，所以这份拆分**只在两种情况下才需要**：① 你哪天改主意想 PR；② 你想把某个功能单独 revert 掉。日常提交混着也没关系。
+
+### 身份（永远不要出现在上游 PR 里）
+
+| 文件 | 哪些内容 |
+|---|---|
+| `src-tauri/tauri.conf.json` | `identifier: app.codeg.xeu`、`productName: codeg-xeu`、`updater.endpoints`、`createUpdaterArtifacts`、`version` |
+| `package.json` | `"name": "codeg-xeu"`、`"version": "0.47.0-xeu.N"` |
+| `src-tauri/Cargo.toml` | `[package] name`、`version`、`default-run`、`[[bin]] name = "codeg-xeu"` |
+| `src-tauri/Cargo.lock` | 跟随 Cargo.toml |
+| `.github/workflows/release-xeu.yml` | 整个文件 |
+| `.github/workflows/release.yml` | `!v*-xeu*` 排除、`MacOS/codeg-xeu` |
+| `src-tauri/src/paths.rs` | `BUNDLE_ID = "app.codeg.xeu"` |
+| `src-tauri/src/computer/agent.rs` | `CODEG_EXECUTABLES` 含 `codeg-xeu` |
+| `src-tauri/tests/desktop_bundle_bins.rs` | 断言 `codeg-xeu` |
+| `AGENTS.md`、`CLAUDE.md`、`XEU.md` | 本 fork 专属说明 |
+
+> `Cargo.toml` 是混合文件：`[profile.dev]` 段可上游，`[package]` / `[[bin]]` 不可。
+
+### 可上游（正常写、正常 PR）
+
+`src/components/**`、`src/lib/**`、`src-tauri/src/skills/**`、`src-tauri/src/commands/**`、
+`src-tauri/src/acp/**`、i18n 文案、除身份断言外的测试、`Cargo.toml` 的 `[profile]` 段。
+
+## 提交前（每次都要）
+
+要提上游之前，跑一次（日常提交不需要）：
+
+```bash
+node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
+```
+
+规则：
+
+1. **一个 commit 只装一类。** 混了就拆：
+   ```bash
+   git restore --staged .          # 全部退回暂存区外
+   git add <功能文件> && git commit -m "feat(scope): …"
+   git add <身份文件> && git commit -m "chore(fork): …"
+   ```
+2. 可上游的 commit 里，`git show --stat` 不能出现身份文件。
+3. 改了 Rust 跑 `cargo check --lib --bins`；改了前端跑 `npx tsc --noEmit` + `npx vitest run <目录>`。
+
+## 发布与程序内更新（自建闭环）
+
+```
+改代码 → pnpm dev 手测 → commit → push
+      → git tag v<tauri.conf 里的 version> && git push origin <tag>
+      → Actions: 构建 + 签名 → 发布 release（含 latest.json）
+      → 客户端点「检查更新」→ 下载自己仓库的 .app.tar.gz → 签名校验 → 覆盖安装
+```
+
+- 工作流：`.github/workflows/release-xeu.yml`（macOS arm64，adhoc 签名，hdiutil 造 dmg）
+- 更新源：`https://github.com/Xeubad/codeg/releases/latest/download/latest.json`
+- release 必须是**已发布**（非 draft、非 prerelease），否则 `latest` 指向不到
+- 版本号必须递增：`0.47.0-xeu.1 → .2 → .3`（semver 能正确比较）
+
+### 签名密钥（丢了就完蛋）
+
+| 项 | 位置 |
+|---|---|
+| 私钥 | `~/.tauri/codeg-xeu.key`（+ GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`） |
+| 密码 | `~/.tauri/codeg-xeu.password`（+ GitHub Secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`） |
+| 公钥 | 写死在 `tauri.conf.json` 的 `plugins.updater.pubkey` |
+
+**私钥或密码丢失 = 所有已安装的客户端再也收不到更新**（只能手动重装）。所以：把这两个文件备份到密码管理器或另一台机器，别只放本机。
+
+若哪天要提上游 PR（目前不做）：从 `upstream/main` 开分支、`git cherry-pick` 功能 commit，确保 diff 里没有身份文件，再用 `gh pr create --repo spacering-net/codeg`。
+
+## 合并上游
+
+```bash
+git switch main && git fetch upstream && git merge upstream/main
+# 身份冲突一律保留本地
+git checkout --ours src-tauri/tauri.conf.json package.json src-tauri/Cargo.toml
+git add -A && git commit
+```
+
+合完立刻自检三件套：
+
+```bash
+node -p "require('./src-tauri/tauri.conf.json').identifier"   # app.codeg.xeu
+node -p "require('./src-tauri/tauri.conf.json').productName"  # codeg-xeu
+grep -n 'name = "codeg-xeu"' src-tauri/Cargo.toml
+```
+
+## 构建与数据
+
+| 命令 | profile | 数据库 |
+|---|---|---|
+| `pnpm tauri dev` | debug | `codeg-dev.db` |
+| `pnpm tauri build` | release | `codeg.db` |
+
+- 数据在 `~/Library/Application Support/app.codeg.xeu/`，不在 `.app` 里；换包不丢，**改 identifier 才会"丢"**。
+- 要装到本机时用一条命令，别手动拖：
+  ```bash
+  pnpm xeu:app        # 打包 → 退出旧实例 → 安装到 ~/Applications → 重新打开
+  ```
+  日常调 UI 用 `pnpm dev`（秒级热更新），只有要"装起来用"或"验证打包后行为"时才走 `xeu:app`。
+- debug 与 release 是两个库，互相看不到。
+
+## 磁盘铁律
+
+1. **`out/` 不能删**——Tauri build script 校验 `bundle.resources`，删了 `cargo check` 直接失败。删了就 `mkdir -p out`。
+2. 打包**不要**加 `--target aarch64-apple-darwin`（本机就是 arm64），否则多 2G 重复产物。
+3. `Cargo.toml` 的 `[profile.dev] debug = "line-tables-only"` 与 `[profile.dev.package."*"] debug = false` 是省体积配置，别删。
+4. 大扫除只清 debug：`rm -rf src-tauri/target/debug/incremental`。
+
+## 禁止
+
+- 不要从 `main` 开分支提上游 PR（会带身份）。
+- 不要为了"统一"把 `identifier` 改回 `app.codeg`。
+- 不要把 `env`、凭据、个人路径写进任何提交给上游的文件。
+- 不要删 `.alma-snapshots/` 之外的构建产物时顺手删 `out/`。

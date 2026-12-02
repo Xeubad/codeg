@@ -32,7 +32,7 @@ pub const CODEG_BUNDLE_ID: &str = crate::paths::BUNDLE_ID;
 /// for the same reason, where an application has no bundle identifier to
 /// know it by: on Windows, a development build next to the installed one is
 /// otherwise just another executable.
-pub const CODEG_EXECUTABLES: &[&str] = &["codeg.exe", "codeg"];
+pub const CODEG_EXECUTABLES: &[&str] = &["codeg.exe", "codeg", "codeg-xeu.exe", "codeg-xeu"];
 
 /// A grant in force on one window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
