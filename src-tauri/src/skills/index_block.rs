@@ -390,6 +390,7 @@ mod tests {
             owner: crate::acp::types::AgentSkillOwner::Agent,
             pack: None,
             codeg_copy: false,
+            plugin: None,
         }
     }
 

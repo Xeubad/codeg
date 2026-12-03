@@ -30,7 +30,9 @@ function currentVersion() {
   const pkg = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"))
   const m = VERSION_RE.exec(pkg.version)
   if (!m) {
-    console.error(`✗ package.json 当前版本 "${pkg.version}" 不符合 <base>-xeu.<n> 格式`)
+    console.error(
+      `✗ package.json 当前版本 "${pkg.version}" 不符合 <base>-xeu.<n> 格式`
+    )
     process.exit(1)
   }
   return { base: m[1], n: Number(m[2]), raw: pkg.version }
@@ -51,7 +53,10 @@ function writeVersion(next) {
       out = JSON.stringify(obj, null, 2) + "\n"
     } else {
       // Cargo.toml / Cargo.lock: 只替换根包的 version（第一处 name = "codeg-xeu" 之后）
-      out = text.replace(/version = "\d+\.\d+\.\d+-xeu\.\d+"/, `version = "${next}"`)
+      out = text.replace(
+        /version = "\d+\.\d+\.\d+-xeu\.\d+"/,
+        `version = "${next}"`
+      )
       if (out === text) {
         // lock 里若根包版本格式不同，按 name 定位
         out = text.replace(
@@ -84,7 +89,9 @@ if (mode === "upstream" && arg) {
   next = `${cur.base}-xeu.${cur.n + 1}`
   console.log(`自己开发：${cur.raw} → ${next}（自编号 +1）`)
 } else {
-  console.error("用法：node scripts/xeu/bump-version.mjs upstream <base> | self")
+  console.error(
+    "用法：node scripts/xeu/bump-version.mjs upstream <base> | self"
+  )
   process.exit(1)
 }
 
