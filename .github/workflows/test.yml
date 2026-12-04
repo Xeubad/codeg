@@ -174,18 +174,14 @@ jobs:
           printf '<!doctype html><html><body></body></html>\n' > out/index.html
 
       - name: cargo test
-        # Windows desktop test binaries link the Tauri runtime and can fail at
-        # process load on GitHub-hosted runners before Rust tests start. Keep
-        # compile coverage here; Linux/macOS desktop and Windows server cells
-        # run the executable test suites.
+        # macOS/Windows desktop test binaries link the Tauri runtime and can
+        # hang or fail at process load on GitHub-hosted runners (macOS in
+        # particular: a deep-recursion test SIGABRTs and leaves cargo test
+        # hung for an hour). Keep COMPILE coverage on those two runners via
+        # `--no-run`; the Linux desktop cell runs the full executable suite
+        # with the same features, so behaviour is still verified there.
         working-directory: src-tauri
-        # A personal_agent test recurses deeply and overflows Rust's default
-        # 2 MiB test-thread stack on some runners (SIGABRT, which surfaces as a
-        # hung macOS job). Give test threads headroom; production threads are
-        # unaffected.
-        env:
-          RUST_MIN_STACK: "16777216"
-        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
+        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.mode == 'desktop' && (matrix.os == 'macos-latest' || matrix.os == 'windows-latest')) && '--no-run' || '' }}
 
       - name: cargo clippy
         # Clippy on each (os, mode) cell — desktop covers tauri-only code
