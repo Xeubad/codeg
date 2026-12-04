@@ -224,8 +224,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # deb + AppImage: deb is the familiar Ubuntu installer; AppImage is the
-      # one the Tauri updater can replace in place (createUpdaterArtifacts
-      # emits its .AppImage.tar.gz + .sig). rpm is deliberately skipped.
+      # one the Tauri updater replaces in place. rpm is deliberately skipped.
+      # NOTE: the updater crate has NO `zip` feature enabled, so Linux updates
+      # are the RAW AppImage (not a .tar.gz) — tauri-bundler emits the .sig
+      # for that exact file. Do not wrap it in gzip or signature check fails.
       - name: Build app (deb + AppImage)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -245,23 +247,22 @@ jobs:
           echo "=== Linux bundle tree ==="
           find "$BUNDLE" -maxdepth 2 -type f | head -30
 
-          # Tauri produces `codeg-xeu_<version>_amd64.AppImage.tar.gz` (+ .sig)
-          # and `codeg-xeu_<version>_amd64.deb`. Normalise names to our scheme.
-          TAR=$(find "$APPIMAGE_DIR" -name '*.AppImage.tar.gz' -type f | head -1)
-          SIG=$(find "$APPIMAGE_DIR" -name '*.AppImage.tar.gz.sig' -type f | head -1)
+          # tauri-bundler produces (names include the exact version):
+          #   codeg-xeu_<version>_amd64.AppImage          (+ .AppImage.sig)
+          #   codeg-xeu_<version>_amd64.deb               (+ .deb.sig)
+          # The updater installs the raw AppImage, so latest.json must point
+          # at that file and use its signature.
+          APPIMAGE=$(find "$APPIMAGE_DIR" -name '*.AppImage' -type f | head -1)
+          SIG=$(find "$APPIMAGE_DIR" -name '*.AppImage.sig' -type f | head -1)
           DEB=$(find "$DEB_DIR" -name '*.deb' -type f | head -1)
-          APPIMAGE=$(find "$APPIMAGE_DIR" -name '*.AppImage' ! -name '*.tar.gz' -type f | head -1)
-          test -n "$TAR" || { echo "::error::AppImage.tar.gz updater artifact missing"; exit 1; }
-          test -n "$SIG" || { echo "::error::AppImage.tar.gz.sig missing"; exit 1; }
+          test -n "$APPIMAGE" || { echo "::error::AppImage bundle missing"; exit 1; }
+          test -n "$SIG" || { echo "::error::AppImage.sig missing"; exit 1; }
           test -n "$DEB" || { echo "::error::deb bundle missing"; exit 1; }
-          cp "$TAR" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.tar.gz"
-          cp "$SIG" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.tar.gz.sig"
+          cp "$APPIMAGE" "dist/codeg-xeu_${VERSION}_x86_64.AppImage"
+          cp "$SIG" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.sig"
           cp "$DEB" "dist/codeg-xeu_${VERSION}_x86_64.deb"
-          if [ -n "$APPIMAGE" ]; then
-            cp "$APPIMAGE" "dist/codeg-xeu_${VERSION}_x86_64.AppImage"
-          fi
 
-          python3 - "$VERSION" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.tar.gz.sig" <<'PY'
+          python3 - "$VERSION" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.sig" <<'PY'
           import json, sys
           version, sig_path = sys.argv[1], sys.argv[2]
           signature = open(sig_path).read().strip()
@@ -347,7 +348,7 @@ jobs:
                   },
                   "linux-x86_64": {
                       "signature": fragment("dist/updater-linux-x86_64.json"),
-                      "url": f"https://github.com/{repo}/releases/download/{tag}/codeg-xeu_{version}_x86_64.AppImage.tar.gz",
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/codeg-xeu_{version}_x86_64.AppImage",
                   },
               },
           }
