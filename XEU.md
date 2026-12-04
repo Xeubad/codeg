@@ -133,7 +133,13 @@ grep -n 'name = "codeg-xeu"' src-tauri/Cargo.toml
 1. **`out/` 不能删**——Tauri build script 校验 `bundle.resources`，删了 `cargo check` 直接失败。删了就 `mkdir -p out`。
 2. 打包**不要**加 `--target aarch64-apple-darwin`（本机就是 arm64），否则多 2G 重复产物。
 3. `Cargo.toml` 的 `[profile.dev] debug = "line-tables-only"` 与 `[profile.dev.package."*"] debug = false` 是省体积配置，别删。
-4. 大扫除只清 debug：`rm -rf src-tauri/target/debug/incremental`。
+4. 大扫除只清 debug：`rm -rf src-tauri/target/debug/incremental`（2026-12-05 实测一次清掉 43G，项目 70G→37G）。
+5. **定期清增量**：`pnpm xeu:clean` 预览、`pnpm xeu:clean:apply` 执行（默认保留最新 2 套）。
+   - 原因：`codeg_lib` 在不同 feature/target 组合（默认 / test-utils / server-bin / cli-bin）下
+     各生成一套 `incremental/codeg_lib-<hash>/`（单套 3-8 GB）。反复跑不同 `cargo test`
+     一天能堆 40 GB。这不是代码膨胀，是编译缓存。
+   - 脚本只删 `codeg_lib-*/`，不碰 deps / release / 交叉编译 target。
+   - 建议：每次跑完多组合的本地验证后执行一次；或发现 `target/debug` 超过 30G 时执行。
 
 ## 禁止
 
