@@ -179,6 +179,12 @@ jobs:
         # compile coverage here; Linux/macOS desktop and Windows server cells
         # run the executable test suites.
         working-directory: src-tauri
+        # A personal_agent test recurses deeply and overflows Rust's default
+        # 2 MiB test-thread stack on some runners (SIGABRT, which surfaces as a
+        # hung macOS job). Give test threads headroom; production threads are
+        # unaffected.
+        env:
+          RUST_MIN_STACK: "16777216"
         run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
 
       - name: cargo clippy
