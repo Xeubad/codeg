@@ -54,6 +54,21 @@ node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
 2. 可上游的 commit 里，`git show --stat` 不能出现身份文件。
 3. 改了 Rust 跑 `cargo check --lib --bins`；改了前端跑 `npx tsc --noEmit` + `npx vitest run <目录>`。
 
+## 版本号规则（拉上游 vs 自己开发）
+
+版本格式：**`<上游基础版号>-xeu.<自编号>`**，例如 `0.47.0-xeu.1`。
+
+| 场景 | 谁变 | 谁不变 | 命令 |
+|---|---|---|---|
+| **拉取上游合并后** | 基础版号 ← 上游的版本号 | `-xeu.N` 自编号保持原样 | `node scripts/xeu/bump-version.mjs upstream <上游版号>` |
+| **自己开发/优化后** | 自编号 N + 1 | 基础版号不动 | `node scripts/xeu/bump-version.mjs self` |
+
+- 例：`0.47.0-xeu.1` 拉上游 0.51.1 → `0.51.1-xeu.1`；再自己改功能 → `0.51.1-xeu.2`。
+- 脚本一次同步 4 个文件：`package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`。
+- `CHANGELOG-xeu.md` **不自动改**——发版说明要人写，在顶部加对应版本的章节。
+- 每次改完版本：确认 `CHANGELOG-xeu.md` 有该版本章节 → commit → 在顶部加 CHANGELOG → 打 tag `v<完整版本>` → push tag 触发 CI。
+- 不要手动改这 4 个文件里的版本号，避免漏改一个导致 release 版本对不上。
+
 ## 发布与程序内更新（自建闭环）
 
 ```
@@ -87,6 +102,7 @@ git switch main && git fetch upstream && git merge upstream/main
 # 身份冲突一律保留本地
 git checkout --ours src-tauri/tauri.conf.json package.json src-tauri/Cargo.toml
 git add -A && git commit
+# 更新版本：node scripts/xeu/bump-version.mjs upstream <上游版号>
 ```
 
 合完立刻自检三件套：

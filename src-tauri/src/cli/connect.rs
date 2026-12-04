@@ -778,7 +778,10 @@ mod tests {
         assert_eq!(
             level(&global(), &env).unwrap(),
             Level::DataDirs {
-                dirs: vec!["/platform/app.codeg".into(), "/platform/codeg".into()],
+                dirs: vec![
+                    format!("/platform/{}", crate::paths::BUNDLE_ID).into(),
+                    "/platform/codeg".into()
+                ],
                 label: "the default data directories"
             }
         );

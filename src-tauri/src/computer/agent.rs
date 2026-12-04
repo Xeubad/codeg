@@ -805,8 +805,8 @@ mod tests {
         let list = Blocklist::new(&[]);
         for codeg in [
             app(100, None, None),
-            app(200, Some("app.codeg"), None),
-            app(200, Some("APP.CODEG"), None),
+            app(200, Some(CODEG_BUNDLE_ID), None),
+            app(200, Some(&CODEG_BUNDLE_ID.to_ascii_uppercase()), None),
             app(300, None, Some("/Applications/codeg.app")),
             app(
                 300,

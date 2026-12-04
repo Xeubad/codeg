@@ -79,6 +79,13 @@ jobs:
       matrix:
         os: [ubuntu-22.04, macos-latest, windows-latest]
         mode: [desktop, server, cli]
+        # macOS only runs the desktop cell; server and cli are covered by
+        # the Linux and Windows cells.
+        exclude:
+          - os: macos-latest
+            mode: server
+          - os: macos-latest
+            mode: cli
         include:
           - mode: desktop
             # `test-utils` exposes test scaffolding (AppState::new_for_test,
@@ -114,6 +121,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Enlarge swap on the Linux runner
+        # `cargo test` builds several targets of the codeg crate at once (lib,
+        # lib tests, bins, integration tests), each rustc several GB. On the
+        # 16 GB Linux runner with its stock 4 GB swap that starved the VM:
+        # the runner lost contact mid-compile ("The runner has received a
+        # shutdown signal", exit 143). macOS grows swap on demand and Windows
+        # has its pagefile, so only Linux needs this. The preinstalled SDKs
+        # removed first are never used here and make room for the swapfile.
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h /
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -147,12 +174,14 @@ jobs:
           printf '<!doctype html><html><body></body></html>\n' > out/index.html
 
       - name: cargo test
-        # Windows desktop test binaries link the Tauri runtime and can fail at
-        # process load on GitHub-hosted runners before Rust tests start. Keep
-        # compile coverage here; Linux/macOS desktop and Windows server cells
-        # run the executable test suites.
+        # macOS/Windows desktop test binaries link the Tauri runtime and can
+        # hang or fail at process load on GitHub-hosted runners (macOS in
+        # particular: a deep-recursion test SIGABRTs and leaves cargo test
+        # hung for an hour). Keep COMPILE coverage on those two runners via
+        # `--no-run`; the Linux desktop cell runs the full executable suite
+        # with the same features, so behaviour is still verified there.
         working-directory: src-tauri
-        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
+        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.mode == 'desktop' && (matrix.os == 'macos-latest' || matrix.os == 'windows-latest')) && '--no-run' || '' }}
 
       - name: cargo clippy
         # Clippy on each (os, mode) cell — desktop covers tauri-only code

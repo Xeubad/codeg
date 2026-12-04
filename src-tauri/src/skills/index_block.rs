@@ -108,9 +108,9 @@ pub(crate) fn render_skills_index(items: &[AgentSkillItem]) -> String {
             line.push_str(" — ");
             line.push_str(&truncate_chars(desc, MAX_DESCRIPTION_CHARS));
         }
-        line.push_str("（");
+        line.push('（');
         line.push_str(&item.path);
-        line.push_str("）");
+        line.push('）');
 
         if body.len() + line.len() + 1 > budget {
             break;
@@ -207,10 +207,7 @@ fn find_block(text: &str) -> Option<(usize, usize)> {
         if let Some(end_offset) = text[after_begin..limit].find(BLOCK_END) {
             return Some((begin, after_begin + end_offset + BLOCK_END.len()));
         }
-        match next_begin {
-            Some(next) => search = next,
-            None => return None,
-        }
+        search = next_begin?;
     }
     None
 }
@@ -390,6 +387,7 @@ mod tests {
             owner: crate::acp::types::AgentSkillOwner::Agent,
             pack: None,
             codeg_copy: false,
+            plugin: None,
         }
     }
 

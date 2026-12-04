@@ -36,7 +36,10 @@ const IDENTITY_PATTERNS = {
     /^\+\s*\[\[bin\]\]/m,
   ],
   "src-tauri/Cargo.lock": [/^\+name\s*=/m],
-  "src-tauri/src/computer/agent.rs": [/^\+.*CODEG_EXECUTABLES/m, /^\+.*codeg-xeu/m],
+  "src-tauri/src/computer/agent.rs": [
+    /^\+.*CODEG_EXECUTABLES/m,
+    /^\+.*codeg-xeu/m,
+  ],
   ".github/workflows/release.yml": [/^\+.*xeu/m, /^\+.*codeg-xeu/m],
 }
 
@@ -47,11 +50,15 @@ function stagedFiles() {
 }
 
 function commitFiles(rev) {
-  return git(`show --name-only --pretty=format: ${rev}`).split("\n").filter(Boolean)
+  return git(`show --name-only --pretty=format: ${rev}`)
+    .split("\n")
+    .filter(Boolean)
 }
 
 function diffFor(rev, file) {
-  const args = rev ? `show ${rev} -- ${JSON.stringify(file)}` : `diff --cached -- ${JSON.stringify(file)}`
+  const args = rev
+    ? `show ${rev} -- ${JSON.stringify(file)}`
+    : `diff --cached -- ${JSON.stringify(file)}`
   try {
     return git(args)
   } catch {
@@ -104,7 +111,11 @@ if (identity.length > 0 && feature.length > 0) {
 }
 
 if (identity.length > 0) {
-  console.log(`✓ ${scope}：身份改动（${identity.length} 个文件）——不会提上游，符合预期。`)
+  console.log(
+    `✓ ${scope}：身份改动（${identity.length} 个文件）——不会提上游，符合预期。`
+  )
 } else {
-  console.log(`✓ ${scope}：功能改动（${feature.length} 个文件）——可以 cherry-pick 到上游分支。`)
+  console.log(
+    `✓ ${scope}：功能改动（${feature.length} 个文件）——可以 cherry-pick 到上游分支。`
+  )
 }
