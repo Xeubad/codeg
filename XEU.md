@@ -95,6 +95,29 @@ node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
 
 若哪天要提上游 PR（目前不做）：从 `upstream/main` 开分支、`git cherry-pick` 功能 commit，确保 diff 里没有身份文件，再用 `gh pr create --repo spacering-net/codeg`。
 
+### 清理失败的 CI run（GH Actions 面板）
+
+跑废的 run 会堆在 Actions 页，删掉让面板只剩 green。`gh run delete` 只接受
+已结束的 run（正在跑的会拒绝），删是异步的，几秒后生效：
+
+```bash
+# 先列清单确认（不删）
+gh api "repos/Xeubad/codeg/actions/runs?status=failure"   --jq '.workflow_runs[]|[.id,.name,.created_at]|@tsv'
+gh api "repos/Xeubad/codeg/actions/runs?status=cancelled" --jq '.workflow_runs[]|[.id,.name,.created_at]|@tsv'
+
+# 全部删除（failure + cancelled）
+{ gh api "repos/Xeubad/codeg/actions/runs?status=failure"   --jq '.workflow_runs[].id'
+  gh api "repos/Xeubad/codeg/actions/runs?status=cancelled" --jq '.workflow_runs[].id'; } \
+  | while read -r id; do gh run delete "$id" --repo Xeubad/codeg; done
+
+# 核对（应都为 0）
+gh api "repos/Xeubad/codeg/actions/runs?status=failure"   --jq '.total_count'
+gh api "repos/Xeubad/codeg/actions/runs?status=cancelled" --jq '.total_count'
+```
+
+2026-12-05 实测一次清掉 19 个（6 failure + 13 cancelled）。只删 run 记录，
+不影响 release / tag / 产物。
+
 ## 合并上游
 
 ```bash
