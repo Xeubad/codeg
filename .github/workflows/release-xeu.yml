@@ -91,12 +91,33 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      # CRITICAL: `tauri:before-build` runs `prepare-sidecars` WITHOUT the
+      # cross-compile target, so on this Intel runner it builds x86_64 sidecars
+      # while Tauri bundles arm64 — the ARM app then ships 0-BYTE PLACEHOLDER
+      # sidecars (warning: "codeg-mcp sidecar missing at ...aarch64..."). It
+      # also wastes ~36 min compiling the wrong architecture. Stage the arm64
+      # sidecars explicitly, then skip the duplicate host pass during build.
+      - name: Stage sidecars for arm64
+        run: pnpm tauri:prepare-sidecars --target aarch64-apple-darwin
+
+      - name: Verify arm64 sidecars landed
+        shell: bash
+        run: |
+          for bin in codeg-mcp codeg-computer-helper codeg-cli; do
+            f="src-tauri/binaries/${bin}-aarch64-apple-darwin"
+            test -s "$f" || { echo "::error::sidecar $f missing or empty"; exit 1; }
+            ls -l "$f"
+          done
+          helper="src-tauri/binaries/codeg-computer-helper.app/Contents/MacOS/codeg-computer-helper"
+          test -s "$helper" || { echo "::error::helper app missing"; exit 1; }
+
       # Ad-hoc signing (`-`) keeps the Helper app and sidecars launchable on
       # the machine that built it. Downloaded builds still need first-launch
       # approval (right-click → Open), which is fine for personal use.
       - name: Build app
         env:
           APPLE_SIGNING_IDENTITY: "-"
+          CODEG_SKIP_SIDECAR: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm tauri build --target aarch64-apple-darwin --bundles app
