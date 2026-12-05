@@ -271,24 +271,37 @@ jobs:
           # tauri-bundler produces (names include the exact version):
           #   codeg-xeu_<version>_amd64.AppImage          (+ .AppImage.sig)
           #   codeg-xeu_<version>_amd64.deb               (+ .deb.sig)
-          # The updater installs the raw AppImage, so latest.json must point
-          # at that file and use its signature.
+          # AppImage installs are updated by rewriting the raw AppImage in
+          # place, so that entry points at the .AppImage file itself.
+          # deb installs are updated by `pkexec dpkg -i`, so the manifest
+          # needs a second entry (linux-x86_64-deb) carrying the .deb and
+          # ITS OWN signature — the two signatures are not interchangeable.
           APPIMAGE=$(find "$APPIMAGE_DIR" -name '*.AppImage' -type f | head -1)
           SIG=$(find "$APPIMAGE_DIR" -name '*.AppImage.sig' -type f | head -1)
           DEB=$(find "$DEB_DIR" -name '*.deb' -type f | head -1)
+          DEB_SIG=$(find "$DEB_DIR" -name '*.deb.sig' -type f | head -1)
           test -n "$APPIMAGE" || { echo "::error::AppImage bundle missing"; exit 1; }
           test -n "$SIG" || { echo "::error::AppImage.sig missing"; exit 1; }
           test -n "$DEB" || { echo "::error::deb bundle missing"; exit 1; }
+          test -n "$DEB_SIG" || { echo "::error::deb signature missing (createUpdaterArtifacts?)"; exit 1; }
           cp "$APPIMAGE" "dist/codeg-xeu_${VERSION}_x86_64.AppImage"
           cp "$SIG" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.sig"
           cp "$DEB" "dist/codeg-xeu_${VERSION}_x86_64.deb"
+          cp "$DEB_SIG" "dist/codeg-xeu_${VERSION}_x86_64.deb.sig"
 
-          python3 - "$VERSION" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.sig" <<'PY'
+          python3 - "$VERSION" "dist/codeg-xeu_${VERSION}_x86_64.AppImage.sig" "dist/updater-linux-x86_64.json" "linux-x86_64" <<'PY'
           import json, sys
-          version, sig_path = sys.argv[1], sys.argv[2]
+          version, sig_path, out_path, target = sys.argv[1:5]
           signature = open(sig_path).read().strip()
-          json.dump({"signature": signature}, open("dist/updater-linux-x86_64.json", "w"), indent=2)
-          print(f"linux-x86_64 fragment written, signature len={len(signature)}")
+          json.dump({"signature": signature}, open(out_path, "w"), indent=2)
+          print(f"{target} fragment written, signature len={len(signature)}")
+          PY
+          python3 - "$VERSION" "dist/codeg-xeu_${VERSION}_x86_64.deb.sig" "dist/updater-linux-x86_64-deb.json" "linux-x86_64-deb" <<'PY'
+          import json, sys
+          version, sig_path, out_path, target = sys.argv[1:5]
+          signature = open(sig_path).read().strip()
+          json.dump({"signature": signature}, open(out_path, "w"), indent=2)
+          print(f"{target} fragment written, signature len={len(signature)}")
           PY
           ( cd dist && sha256sum * > SHA256SUMS.txt )
           ls -lh dist
@@ -370,6 +383,10 @@ jobs:
                   "linux-x86_64": {
                       "signature": fragment("dist/updater-linux-x86_64.json"),
                       "url": f"https://github.com/{repo}/releases/download/{tag}/codeg-xeu_{version}_x86_64.AppImage",
+                  },
+                  "linux-x86_64-deb": {
+                      "signature": fragment("dist/updater-linux-x86_64-deb.json"),
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/codeg-xeu_{version}_x86_64.deb",
                   },
               },
           }

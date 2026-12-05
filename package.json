@@ -1,7 +1,7 @@
 {
   "name": "codeg-xeu",
   "private": true,
-  "version": "0.51.1-xeu.2",
+  "version": "0.51.1-xeu.3",
   "packageManager": "pnpm@11.9.0",
   "scripts": {
     "dev": "next dev --turbopack",
