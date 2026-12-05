@@ -21,7 +21,7 @@ on:
       benchmark:
         description: "Benchmark macOS only; never publish a release or update."
         type: boolean
-        default: false
+        default: true
       benchmark_runner:
         description: "Benchmark runner (both build aarch64-apple-darwin)."
         type: choice
@@ -56,6 +56,7 @@ jobs:
   # ---------------------------------------------------------------- macOS --
   build-macos:
     name: Build macOS arm64
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.benchmark) }}
     # Keep Intel cross-compilation as the default until the A/B is measured.
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     env:
@@ -276,7 +277,7 @@ jobs:
   # ---------------------------------------------------------------- Linux --
   build-linux:
     name: Build Linux x86_64
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.benchmark) }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -401,7 +402,7 @@ jobs:
   # --------------------------------------------------------------- publish --
   publish:
     name: Publish release
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.benchmark) }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [build-macos, build-linux]
     permissions:
       contents: write
@@ -424,11 +425,12 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ needs.build-macos.outputs.version }}"
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" != "push" ]]; then
-            TAG="v${VERSION}"
+          TAG="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$TAG" != "v${VERSION}" || "$TAG" != v*-xeu* ]]; then
+            echo '::error::Publishing requires a pushed fork release tag matching the app version'
+            exit 1
           fi
-          REPO="${GITHUB_REPOSITORY}"
+          REPO="$GITHUB_REPOSITORY"
           mkdir -p dist
           cp -v artifacts/dist-macos/* dist/
           cp -v artifacts/dist-linux/* dist/
