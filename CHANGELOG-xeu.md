@@ -7,6 +7,22 @@
 
 ---
 
+## 0.51.1-xeu.3 — 2026-12-06
+
+Ubuntu 上装 `.deb` 也能在应用内更新了；Linux 包里的图标补到 512px。
+
+### 应用内更新
+
+- `latest.json` 新增 `linux-x86_64-deb` 条目：deb 版检查更新后走 `pkexec dpkg -i` 安装（弹一次系统密码框），装完自动重启，不再误把 AppImage 写到 `/usr/bin`。
+- 发布流程改为同时上传 `.deb.sig` 并单独生成签名片段；deb 与 AppImage 各用各的签名，互不串用。
+- 已装 AppImage 的用户不受影响：仍走 `linux-x86_64` 的原地替换。
+
+### 打包
+
+- `bundle.icon` 补上 `icons/icon.png`（512×512），AppImage 与 deb 的最大图标从 256px 提到 512px。
+
+---
+
 ## 0.51.1-xeu.2 — 2026-12-03
 
 对齐上游 `0.51.1`（合入 455 个提交），身份与更新通道保持本地不变；dmg 安装界面换成自定义背景 + Applications 拖放区，发版介绍与程序内更新提示改为同源。

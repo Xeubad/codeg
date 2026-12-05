@@ -84,10 +84,26 @@ macOS 任务默认上限为 120 分钟，勾选链接时为 300 分钟。Run `47
       → 客户端点「检查更新」→ 下载自己仓库的 .app.tar.gz → 签名校验 → 覆盖安装
 ```
 
-- 工作流：`.github/workflows/release-xeu.yml`（macOS arm64，adhoc 签名，hdiutil 造 dmg）
+- 工作流：`.github/workflows/release-xeu.yml`（macOS arm64 出 dmg；Linux x86_64 出 deb + AppImage；publish 合并成一份 latest.json）
 - 更新源：`https://github.com/Xeubad/codeg/releases/latest/download/latest.json`
 - release 必须是**已发布**（非 draft、非 prerelease），否则 `latest` 指向不到
 - 版本号必须递增：`0.47.0-xeu.1 → .2 → .3`（semver 能正确比较）
+
+### Linux 两个更新通道（自 `0.51.1-xeu.3` 起）
+
+`tauri-plugin-updater` 查清单时按 `{os}-{arch}-{installer}` → 回退 `{os}-{arch}`，
+而 deb/rpm/AppImage 装出来的二进制类型不同（`tauri-bundler` 打包时把
+`__TAURI_BUNDLE_TYPE` patch 成 `DEB` / `APP`），所以 `latest.json` 里要分两条：
+
+| 键 | 装的是 | 更新方式 |
+|---|---|---|
+| `linux-x86_64` | AppImage | 下载**原样 AppImage**（不打包成 tar.gz）直接覆盖自身文件 |
+| `linux-x86_64-deb` | deb | 下载 `.deb` → `pkexec dpkg -i`（弹一次系统密码框）→ 自动重启 |
+
+- 两条各用**自己的签名**：`.AppImage.sig` 签的是 AppImage 文件，`.deb.sig` 签的是 deb，不能互换。
+- AppImage 版先找 `linux-x86_64-appimage`（没建），回退到 `linux-x86_64`；deb 版先找 `linux-x86_64-deb`，命中即用。互不误伤。
+- deb 首次安装走 `sudo apt install ./codeg-xeu_<ver>_x86_64.deb`（让 apt 解决 webkit 依赖）；之后的增量更新才走应用内。
+- deb 装好后图标/桌面条目由系统管理（`/usr/share/icons/hicolor`、`/usr/share/applications`），AppImage 则需手动集成。
 
 ### macOS 发版构建对照（只跑 Actions，不发版）
 
