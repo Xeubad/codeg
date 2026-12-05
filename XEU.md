@@ -69,6 +69,12 @@ node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
 - 每次改完版本：确认 `CHANGELOG-xeu.md` 有该版本章节 → commit → 在顶部加 CHANGELOG → 打 tag `v<完整版本>` → push tag 触发 CI。
 - 不要手动改这 4 个文件里的版本号，避免漏改一个导致 release 版本对不上。
 
+## Test CI：macOS 桌面测试链接
+
+PR 和推送 `main` 时，macOS 桌面任务只跑 `cargo clippy --all-targets --features test-utils -- -D warnings`，保留平台编译检查及测试目标的 lint。需要验证 macOS 测试二进制能链接时，在工作流进入默认分支后打开 Actions → **Test** → **Run workflow**，选择分支并勾选 `macos_test_link`。这会在原有矩阵中额外执行 macOS 的 `cargo test --features test-utils --no-run`，只构建和链接测试二进制。
+
+macOS 任务默认上限为 120 分钟，勾选链接时为 300 分钟。Run `47529609734` 的链接步骤单独耗时 2 小时 57 分 46 秒，上限为手动检查留出余量。自动路径通过省掉链接步骤缩短耗时。
+
 ## 发布与程序内更新（自建闭环）
 
 ```
@@ -82,6 +88,15 @@ node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
 - 更新源：`https://github.com/Xeubad/codeg/releases/latest/download/latest.json`
 - release 必须是**已发布**（非 draft、非 prerelease），否则 `latest` 指向不到
 - 版本号必须递增：`0.47.0-xeu.1 → .2 → .3`（semver 能正确比较）
+
+### macOS 发版构建对照（只跑 Actions，不发版）
+
+1. 打开 Actions → **Release (xeu)** → **Run workflow**，勾选 `benchmark`。对照跑两次：`benchmark_runner` 一次选 `macos-15-intel`（Intel 交叉编译），一次选 `macos-15`（原生 ARM）；两次都构建 `aarch64-apple-darwin`。
+2. 两次选同一个不移动的 ref，并在 Summary 核对 checkout SHA 和 app 版本。`tag` 只校验 `v<app version>`，不切换 checkout。需要固定 Rust 时，两次填同一个 `benchmark_rust`（完整 `X.Y.Z`，可取基线 Summary 的 rustc 版本）；留空用 `stable`。Node 主版本为 24，pnpm/Tauri CLI 随仓库版本及锁文件；Node 补丁版、Xcode 和 runner 镜像并未锁定，比较前核对记录。
+3. 做冷对照时两边都勾 `benchmark_cold`，跳过 Rust 与 pnpm 的 Actions 缓存读写（不清远端缓存，也不清 runner 镜像预装内容）。做暖对照时两边都不勾，可各先跑一次预热，再核对 Summary；`no exact hit` 既可能是完全 miss，也可能用了回退缓存，要看 restore 日志。不要拿一边冷、一边暖的结果比较。
+4. 在 run 的 **Artifacts** 分别下载 `cargo-timings-sidecars` 和 `cargo-timings-desktop`，解压后各自打开 `cargo-timing.html`。Cargo 报告用于比较两轮 Rust 编译；前端、签名和打包开销看 Actions 步骤耗时，不能从 timings 推算总耗时。macOS 安装包另在 `dist-macos`。
+
+两个标签都是 [GitHub 官方托管 runner](https://github.com/actions/runner-images#available-images)，硬件和镜像可能不同，测的是两套 runner 的实际构建表现，不是只隔离 CPU 架构。手动运行需要仓库写权限，工作流需已在默认分支注册；仅选可信 ref，因为 benchmark 仍使用现有 updater 签名 secrets，执行 ad-hoc 签名和完整打包。benchmark 明确跳过 Linux 和 Publish，构建 token 只有 `contents: read`，不会创建/替换 Release 或更新 `latest.json`。手动运行默认勾选 `benchmark`；取消勾选会跳过所有作业，也不会发版。正式发布只接受与应用版本一致的 `v*-xeu*` tag push，仍使用 Intel 和 stable。需要重跑已触发的发版时，从该 tag 的 Actions run 选择 **Re-run jobs**。
 
 ### 签名密钥（丢了就完蛋）
 
