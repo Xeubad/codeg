@@ -38,7 +38,9 @@ function dirSize(path) {
 
 function human(bytes) {
   const gb = bytes / 1024 / 1024 / 1024
-  return gb >= 0.1 ? gb.toFixed(1) + " GB" : (bytes / 1024 / 1024).toFixed(0) + " MB"
+  return gb >= 0.1
+    ? gb.toFixed(1) + " GB"
+    : (bytes / 1024 / 1024).toFixed(0) + " MB"
 }
 
 let entries
@@ -47,7 +49,12 @@ try {
     .filter((e) => e.isDirectory() && e.name.startsWith(PREFIX))
     .map((e) => {
       const full = join(INCREMENTAL, e.name)
-      return { name: e.name, path: full, mtime: statSync(full).mtimeMs, size: dirSize(full) }
+      return {
+        name: e.name,
+        path: full,
+        mtime: statSync(full).mtimeMs,
+        size: dirSize(full),
+      }
     })
     .sort((a, b) => b.mtime - a.mtime)
 } catch (e) {
@@ -66,16 +73,43 @@ if (entries.length === 0) {
 const toDelete = entries.slice(keep)
 const total = toDelete.reduce((sum, e) => sum + e.size, 0)
 
-console.log("Found " + entries.length + " codeg_lib incremental sets; keeping newest " + keep + ".")
+console.log(
+  "Found " +
+    entries.length +
+    " codeg_lib incremental sets; keeping newest " +
+    keep +
+    "."
+)
 console.log("")
 console.log("KEEP:")
 for (const e of entries.slice(0, keep)) {
-  console.log("  " + new Date(e.mtime).toLocaleString() + "  " + human(e.size).padStart(9) + "  " + e.name)
+  console.log(
+    "  " +
+      new Date(e.mtime).toLocaleString() +
+      "  " +
+      human(e.size).padStart(9) +
+      "  " +
+      e.name
+  )
 }
 console.log("")
-console.log((apply ? "DELETE" : "WOULD DELETE") + " " + toDelete.length + " sets (" + human(total) + "):")
+console.log(
+  (apply ? "DELETE" : "WOULD DELETE") +
+    " " +
+    toDelete.length +
+    " sets (" +
+    human(total) +
+    "):"
+)
 for (const e of toDelete) {
-  console.log("  " + new Date(e.mtime).toLocaleString() + "  " + human(e.size).padStart(9) + "  " + e.name)
+  console.log(
+    "  " +
+      new Date(e.mtime).toLocaleString() +
+      "  " +
+      human(e.size).padStart(9) +
+      "  " +
+      e.name
+  )
 }
 
 if (!apply) {
@@ -88,4 +122,6 @@ for (const e of toDelete) {
   rmSync(e.path, { recursive: true, force: true })
 }
 console.log("")
-console.log("Done. Deleted " + toDelete.length + " sets, freed " + human(total) + ".")
+console.log(
+  "Done. Deleted " + toDelete.length + " sets, freed " + human(total) + "."
+)
