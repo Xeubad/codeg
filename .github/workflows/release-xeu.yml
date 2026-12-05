@@ -15,15 +15,33 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build (must match v<version>, e.g. v0.51.1-xeu.2). Empty = use current ref."
+        description: "Expected tag v<version> (optional); select the actual source ref in Run workflow."
         required: false
         type: string
+      benchmark:
+        description: "Benchmark macOS only; never publish a release or update."
+        type: boolean
+        default: true
+      benchmark_runner:
+        description: "Benchmark runner (both build aarch64-apple-darwin)."
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+        default: macos-15-intel
+      benchmark_rust:
+        description: "Benchmark Rust version (exact X.Y.Z); empty = stable."
+        type: string
+      benchmark_cold:
+        description: "Benchmark without restoring or saving Rust/pnpm caches."
+        type: boolean
+        default: false
   push:
     tags:
       - "v*-xeu*"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   RUST_BACKTRACE: short
@@ -31,65 +49,119 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && format('benchmark-{0}', github.run_id) || format('release-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
   # ---------------------------------------------------------------- macOS --
   build-macos:
     name: Build macOS arm64
-    # `macos-latest` is an arm64 M1 runner (3 cores / 7 GB) that is both slow
-    # for this 60 GB build and frequently exhausted. Cross-compile from an
-    # Intel image instead — same as the xeu.1 release that worked.
-    runs-on: macos-15-intel
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.benchmark) }}
+    # Keep Intel cross-compilation as the default until the A/B is measured.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
+    env:
+      MACOS_RUNNER_LABEL: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
+      BENCHMARK_COLD: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_cold }}
+      MACOS_TIMING_HTML: src-tauri/target/cargo-timings/cargo-timing.html
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Resolve version
         id: meta
         shell: bash
+        env:
+          EXPECTED_TAG: ${{ inputs.tag }}
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.tag }}" ]]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$EXPECTED_TAG" ]]; then
+            TAG="$EXPECTED_TAG"
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            TAG="$GITHUB_REF_NAME"
           else
-            echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+            TAG="v${VERSION}"
           fi
 
-      - name: Verify tag matches the app version
-        shell: bash
-        run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
           if [[ "v${VERSION}" != "${TAG}" ]]; then
-            echo "::error::Tag ${TAG} does not match app version v${VERSION} (src-tauri/tauri.conf.json)"
+            echo "::error::Tag does not match app version v${VERSION} (src-tauri/tauri.conf.json)"
             exit 1
           fi
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           run_install: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
+        id: node
         with:
           node-version: 24
-          cache: pnpm
+          cache: ${{ env.BENCHMARK_COLD != 'true' && 'pnpm' || '' }}
+          package-manager-cache: false
+      - name: Validate benchmark Rust version
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_rust != '' }}
+        shell: bash
+        env:
+          BENCHMARK_RUST: ${{ inputs.benchmark_rust }}
+        run: |
+          if [[ ! "$BENCHMARK_RUST" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::benchmark_rust must be an exact Rust version (X.Y.Z)'
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_rust || 'stable' }}
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        if: ${{ env.BENCHMARK_COLD != 'true' }}
+        id: rust-cache
         with:
           workspaces: "./src-tauri -> target"
           shared-key: macos-aarch64
 
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Record macOS build inputs and cache status
+        shell: bash
+        env:
+          BENCHMARK_RUST: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_rust || '' }}
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+          PNPM_CACHE_HIT: ${{ steps.node.outputs.cache-hit }}
+        run: |
+          # The toolchain action tolerates a failed `rustup default`.
+          if [[ -n "$BENCHMARK_RUST" && "$(rustc -vV | sed -n 's/^release: //p')" != "$BENCHMARK_RUST" ]]; then
+            echo '::error::Active Rust toolchain does not match benchmark_rust'
+            exit 1
+          fi
+          cache_status() {
+            if [[ "$BENCHMARK_COLD" == true ]]; then
+              echo bypassed
+            elif [[ "$1" == true ]]; then
+              echo hit
+            else
+              echo 'no exact hit (miss or fallback; see restore log)'
+            fi
+          }
+          {
+            echo '### macOS build inputs'
+            echo
+            echo '```text'
+            echo "Source: $(git rev-parse HEAD); app: $(node -p "require('./src-tauri/tauri.conf.json').version")"
+            echo "Runner: $MACOS_RUNNER_LABEL / $RUNNER_ARCH ($(uname -m)); image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "Target: aarch64-apple-darwin"
+            sw_vers
+            sysctl hw.ncpu hw.memsize
+            xcodebuild -version
+            rustc -vV
+            cargo -V
+            echo "Node: $(node --version); pnpm: $(pnpm --version); Tauri CLI: $(node -p "require('@tauri-apps/cli/package.json').version")"
+            echo "Rust cache: $(cache_status "$RUST_CACHE_HIT")"
+            echo "pnpm cache: $(cache_status "$PNPM_CACHE_HIT")"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # CRITICAL: `tauri:before-build` runs `prepare-sidecars` WITHOUT the
       # cross-compile target, so on this Intel runner it builds x86_64 sidecars
@@ -98,7 +170,22 @@ jobs:
       # also wastes ~36 min compiling the wrong architecture. Stage the arm64
       # sidecars explicitly, then skip the duplicate host pass during build.
       - name: Stage sidecars for arm64
-        run: pnpm tauri:prepare-sidecars --target aarch64-apple-darwin
+        shell: bash
+        env:
+          CODEG_SIDECAR_TIMINGS: "1"
+        run: |
+          # Cargo rewrites the same report path for both rounds. Remove any
+          # restored report and upload this round before starting the next one.
+          rm -f "$MACOS_TIMING_HTML"
+          pnpm tauri:prepare-sidecars --target aarch64-apple-darwin
+          test -s "$MACOS_TIMING_HTML"
+
+      - name: Upload sidecar Cargo timings
+        uses: actions/upload-artifact@v6
+        with:
+          name: cargo-timings-sidecars
+          path: ${{ env.MACOS_TIMING_HTML }}
+          if-no-files-found: error
 
       - name: Verify arm64 sidecars landed
         shell: bash
@@ -115,12 +202,23 @@ jobs:
       # the machine that built it. Downloaded builds still need first-launch
       # approval (right-click → Open), which is fine for personal use.
       - name: Build app
+        shell: bash
         env:
           APPLE_SIGNING_IDENTITY: "-"
           CODEG_SKIP_SIDECAR: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build --target aarch64-apple-darwin --bundles app
+        run: |
+          rm -f "$MACOS_TIMING_HTML"
+          pnpm tauri build --target aarch64-apple-darwin --bundles app -- --timings
+          test -s "$MACOS_TIMING_HTML"
+
+      - name: Upload desktop Cargo timings
+        uses: actions/upload-artifact@v6
+        with:
+          name: cargo-timings-desktop
+          path: ${{ env.MACOS_TIMING_HTML }}
+          if-no-files-found: error
 
       # `--bundles dmg` drives Finder through AppleScript and times out on a
       # slow Finder. create-dmg produces the styled image directly; hdiutil
@@ -170,7 +268,7 @@ jobs:
           ls -lh dist
 
       - name: Upload macOS bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: dist-macos
           path: dist/*
@@ -179,11 +277,12 @@ jobs:
   # ---------------------------------------------------------------- Linux --
   build-linux:
     name: Build Linux x86_64
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -217,10 +316,10 @@ jobs:
           sudo swapon /swapfile
           free -h
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           run_install: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: pnpm
@@ -307,7 +406,7 @@ jobs:
           ls -lh dist
 
       - name: Upload Linux bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: dist-linux
           path: dist/*
@@ -316,16 +415,20 @@ jobs:
   # --------------------------------------------------------------- publish --
   publish:
     name: Publish release
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [build-macos, build-linux]
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Download bundles
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
+          pattern: dist-*
           path: artifacts
 
       - name: Merge and publish
@@ -335,11 +438,12 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ needs.build-macos.outputs.version }}"
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" != "push" ]]; then
-            TAG="v${VERSION}"
+          TAG="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$TAG" != "v${VERSION}" || "$TAG" != v*-xeu* ]]; then
+            echo '::error::Publishing requires a pushed fork release tag matching the app version'
+            exit 1
           fi
-          REPO="${GITHUB_REPOSITORY}"
+          REPO="$GITHUB_REPOSITORY"
           mkdir -p dist
           cp -v artifacts/dist-macos/* dist/
           cp -v artifacts/dist-linux/* dist/

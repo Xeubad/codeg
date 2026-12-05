@@ -197,6 +197,7 @@ function main() {
       FEATURES,
       "--target",
       target,
+      ...(process.env.CODEG_SIDECAR_TIMINGS === "1" ? ["--timings"] : []),
     ],
     { stdio: "inherit", cwd: SRC_TAURI }
   )

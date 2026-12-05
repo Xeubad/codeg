@@ -5,6 +5,12 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos_test_link:
+        description: Build and link macOS desktop tests without running them
+        type: boolean
+        default: false
 
 env:
   RUST_BACKTRACE: short
@@ -22,7 +28,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
-  group: test-${{ github.ref }}
+  # Keep manual runs from canceling the automatic checks on the same ref.
+  group: test-${{ github.event_name == 'workflow_dispatch' && 'manual-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,15 +39,15 @@ jobs:
     # to save CI minutes.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           run_install: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: "pnpm"
@@ -74,6 +81,11 @@ jobs:
   rust:
     name: Rust ${{ matrix.mode }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # Bound the Clippy-only macOS job separately from the optional link build.
+    # The link step alone took nearly 3 hours in run 47529609734.
+    timeout-minutes: >-
+      ${{ matrix.os == 'macos-latest' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.macos_test_link) && 300 || 120) || 360 }}
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +131,7 @@ jobs:
             cargo_args: "--no-default-features --features cli-bin --lib cli::"
             clippy_args: "--no-default-features --features cli-bin --bin codeg-cli --lib"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Enlarge swap on the Linux runner
         # `cargo test` builds several targets of the codeg crate at once (lib,
@@ -174,12 +186,10 @@ jobs:
           printf '<!doctype html><html><body></body></html>\n' > out/index.html
 
       - name: cargo test
-        # macOS/Windows desktop test binaries link the Tauri runtime and can
-        # hang or fail at process load on GitHub-hosted runners (macOS in
-        # particular: a deep-recursion test SIGABRTs and leaves cargo test
-        # hung for an hour). Keep COMPILE coverage on those two runners via
-        # `--no-run`; the Linux desktop cell runs the full executable suite
-        # with the same features, so behaviour is still verified there.
+        # macOS gets all-targets Clippy by default. Build and link its test
+        # binaries only on explicit dispatch. Windows desktop still uses
+        # --no-run because Tauri test binaries can hang or fail at load time.
+        if: matrix.os != 'macos-latest' || (github.event_name == 'workflow_dispatch' && inputs.macos_test_link)
         working-directory: src-tauri
         run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.mode == 'desktop' && (matrix.os == 'macos-latest' || matrix.os == 'windows-latest')) && '--no-run' || '' }}
 
