@@ -88,6 +88,8 @@ macOS 任务默认上限为 120 分钟，勾选链接时为 300 分钟。Run `47
 - 更新源：`https://github.com/Xeubad/codeg/releases/latest/download/latest.json`
 - release 必须是**已发布**（非 draft、非 prerelease），否则 `latest` 指向不到
 - 版本号必须递增：`0.47.0-xeu.1 → .2 → .3`（semver 能正确比较）
+- 复用[官方发布检查](https://github.com/spacering-net/codeg/blob/5dab9f01767b2b97d599959fd514f406d48427ee/.github/workflows/release.yml)：tag 必须匹配应用和构建产物版本，tag 的提交必须在默认分支历史上；全部资产上传到草稿后才公开。已公开的 Release 不覆盖。上传失败若留下草稿，确认仍为草稿后只删该草稿，保留 tag，再重跑对应 Actions run。
+- 这里只发布桌面包。官方 `codeg-server` 和 Docker 用于无桌面常驻、浏览器访问或远程工作区；安装本 fork 的 macOS `.dmg` 或 Ubuntu `.deb` 不需要它们。
 
 ### Linux 两个更新通道（自 `0.51.1-xeu.3` 起）
 
@@ -102,8 +104,9 @@ macOS 任务默认上限为 120 分钟，勾选链接时为 300 分钟。Run `47
 
 - 两条各用**自己的签名**：`.AppImage.sig` 签的是 AppImage 文件，`.deb.sig` 签的是 deb，不能互换。
 - AppImage 版先找 `linux-x86_64-appimage`（没建），回退到 `linux-x86_64`；deb 版先找 `linux-x86_64-deb`，命中即用。互不误伤。
-- deb 首次安装走 `sudo apt install ./codeg-xeu_<ver>_x86_64.deb`（让 apt 解决 webkit 依赖）；之后的增量更新才走应用内。
+- deb 首次安装走 `sudo apt install ./codeg-xeu_<ver>_x86_64.deb`（让 apt 解决 webkit 依赖）；之后的更新才走应用内。
 - deb 装好后图标/桌面条目由系统管理（`/usr/share/icons/hicolor`、`/usr/share/applications`），AppImage 则需手动集成。
+- 沿用官方 `ubuntu-22.04` 构建基线，不为验证兼容而提高构建环境版本。发布前在 `ubuntu-26.04` x86_64 runner 用 `apt` 安装同一份 `.deb`，检查包架构、安装状态、桌面入口及图标；失败就不公开 Release。此门禁不替代真机 GUI 启动和应用内更新验证。
 
 ### macOS 发版构建对照（只跑 Actions，不发版）
 
