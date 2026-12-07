@@ -2,8 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-> **本仓库是 Xeubad 的个人 fork（`codeg-xeu`）。改任何代码前先读 `XEU.md`。**
-> 身份类改动（identifier / productName / 版本号 / release 流水线）只留本地，绝不进上游 PR。
+> **本仓库是 Xeubad 的个人 fork（`codeg-xeu`）。改任何代码前先读 [XEU.md](XEU.md)。**
+> 二开 PR 默认提到 `Xeubad/codeg:main`；只有 xeu 明确指定要贡献，才在独立的官方 checkout（`/Users/xeu/Desktop/Work/Project/tmp/codeg`）准备上游 PR。两类 PR 都用中文。
+> 身份类改动（identifier / productName / 版本号 / release 流水线）只留 fork，绝不进上游 PR。
 
 ## 项目概述
 
