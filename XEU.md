@@ -6,9 +6,41 @@
 ## 仓库路径与 PR 去向
 
 - **二开 checkout**：`/Users/xeu/Desktop/Work/Project/codeg`。`origin = Xeubad/codeg`，`upstream = spacering-net/codeg`；在这里日常二开、同步官方版本和独立发版。
-- **官方 checkout**：`/Users/xeu/Desktop/Work/Project/tmp/codeg`。`origin = spacering-net/codeg`；在这里对照官方实现、准备上游补丁。贡献分支推到 `Xeubad/codeg`，不直接推官方 `origin`。
+- **官方对照（只读）**：`/Users/xeu/Desktop/Work/Project/tmp/codeg`，或 `git worktree add ../codeg-upstream upstream/main`。`origin = spacering-net/codeg`；**只用来读代码、比行为**，不在其中建分支或提交。上游补丁在二开 checkout 里从 `upstream/main` 拉分支做，推到 `Xeubad/codeg` 的功能分支，不直接推官方 `origin`。
 
 **默认提自己的 fork**：二开功能、修复、文档和官方版本同步都走 `Xeubad/codeg:main`。只有 xeu 明确指定某项改动要贡献时，才另开 `spacering-net/codeg:main` 的上游 PR。两类 PR 的标题、正文都用中文。上游是否接收不影响 `codeg-xeu` 独立发版和更新。
+
+## 三条线：上游贡献 / 二开发版 / 只读对照
+
+三者互不借代码，别把其中一条当成另一条的工作区。
+
+| 线 | 在哪里做 | 产出 | 硬规则 |
+|---|---|---|---|
+| **上游贡献** | 从 `upstream/main` 拉 `upstream/<主题>` 分支 | 提给 `spacering-net/codeg:main` 的补丁 | 只含功能改动；不含身份、版本、发布配置、fork 文档 |
+| **二开发版** | fork `main` 上的功能分支 | 合并后打 `v*-xeu*` tag 发版 | 身份与功能分开提交；按自身节奏发版，不等上游 |
+| **只读对照** | 官方 checkout 或 `upstream` remote | 读代码、比对行为 | **不在其中建分支、提交或改文件**；要动手就换到贡献线 |
+
+**对照环境建议用 worktree，不要长期维持第二个 clone**：
+
+```bash
+git worktree add ../codeg-upstream upstream/main   # 干净官方树，随时可删
+git worktree remove ../codeg-upstream              # 用完即弃
+```
+
+- 预览验证必须**与 PR 同源**：贡献分支的界面就用贡献分支跑，不要拿 fork 的桌面壳去加载官方前端，那种混搭既不像官方也不像二开，判断会被带偏。
+- 上游贡献只改"触发/行为"这一类逻辑时，保持文件面尽量小（例如只改 1 个组件 + 它的测试），别顺手带视觉重做；视觉取舍属于二开。
+- 上游迟迟不收、但 fork 里已经稳定的功能：以后要用时从 fork 取，见下节。
+
+### 从 fork 里把功能再提给上游
+
+可以，代价取决于"功能改动是否被后续同步搅在一起"。
+
+1. 找到功能的原始提交：`git log --oneline upstream/main..main -- <功能文件>`；分主题提交过的，直接 `git cherry-pick <sha>` 到 `upstream/<主题>` 分支。
+2. 冲突处理原则：功能文件取 fork 一侧的 hunk，身份/版本/发布文件保留上游一侧；不要整份 `--ours`/`--theirs`。
+3. 若功能已被多次上游同步改写，先在该分支上跑测试，再人工比对行为（测试过 ≠ 行为对）。
+4. 提交里不能出现身份文件：提交前 `git diff --stat upstream/main...HEAD` 只应看到功能文件。
+
+这也是为什么"一个 commit 只装一类"要长期执行：将来要挑给上游时，挑选成本取决于当年拆得够不够干净。
 
 ## 二开 PR：进 `Xeubad/codeg:main`
 
@@ -19,7 +51,7 @@
 
 ## 上游贡献 PR：进 `spacering-net/codeg:main`
 
-1. 在官方 checkout 先跑 `git status --short --branch`、`git remote -v`，确认干净后 `git fetch origin main`，从该 checkout 的 `origin/main` 创建独立功能分支。不要从 fork `main` 拉贡献分支。
+1. 在二开 checkout 里先 `git fetch upstream main`，从 `upstream/main` 创建 `upstream/<主题>` 分支；不要从 fork `main` 拉贡献分支，也不要在只读对照目录里建分支。需要干净的官方树对照时用 `git worktree add ../codeg-upstream upstream/main`，用完删掉。
 2. 只移植本次获准贡献的行为和回归测试。仅当功能 commit 干净且官方语义兼容时才 `cherry-pick`；否则按官方实现做最小补丁。比如侧栏排序要保留已有的空分组投放和移出分组，不能整段覆盖。
 3. 验证后提交，用 `git log --oneline origin/main..HEAD` 与 `git diff --stat origin/main...HEAD` 检查 PR 范围；版本号、签名/更新源、fork CI、用户数据目录及本文件都不进上游。没有真机验证就如实注明。
 4. 将当前分支推到自有 fork，再以该分支为 source、官方 `main` 为 target。下面用侧栏 PR 的分支名举例（新 PR 换成实际分支名）：
