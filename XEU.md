@@ -3,15 +3,50 @@
 > **给所有 coding agent：改这个仓库之前先读完这一页。**
 > 这里是 `Xeubad/codeg` 的个人定制版（`codeg-xeu`），不是上游。上游是 `spacering-net/codeg`。
 
-## 一句话主线
+## 仓库路径与 PR 去向
 
-**纯自用 fork**：发布与更新全部走本仓库（GitHub Actions + 程序内更新），不向上游提 PR。
-上游只用来「拉取更新 → 本地合并」。
+- **二开 checkout**：`/Users/xeu/Desktop/Work/Project/codeg`。`origin = Xeubad/codeg`，`upstream = spacering-net/codeg`；在这里日常二开、同步官方版本和独立发版。
+- **官方 checkout**：`/Users/xeu/Desktop/Work/Project/tmp/codeg`。`origin = spacering-net/codeg`；在这里对照官方实现、准备上游补丁。贡献分支推到 `Xeubad/codeg`，不直接推官方 `origin`。
+
+**默认提自己的 fork**：二开功能、修复、文档和官方版本同步都走 `Xeubad/codeg:main`。只有 xeu 明确指定某项改动要贡献时，才另开 `spacering-net/codeg:main` 的上游 PR。两类 PR 的标题、正文都用中文。上游是否接收不影响 `codeg-xeu` 独立发版和更新。
+
+## 二开 PR：进 `Xeubad/codeg:main`
+
+1. 从干净、已对齐 `origin/main` 的 fork 主线拉功能分支；按主题提交，不把未提交改动直接并进 `main`。
+2. 按改动范围跑相关测试、类型检查和 lint；仅文档就检查 diff。把真实结果和未覆盖项写进中文 PR。推分支到 fork 的 `origin`，创建 PR 时明确 `--repo Xeubad/codeg --base main`。
+3. 由 xeu 审阅并合并，或按本次明确授权代办。回查 GitHub 上的合并 SHA 和目标 `main`，本地 `main` 用 `git pull --ff-only origin main` 对齐。需要验收 Actions 时查该次合并对应的 run，不拿别的提交的绿灯充数。若 xeu 指定「合并完成后就行／不等 Actions」，只记录当时状态，不阻塞交付，也不把未完成的检查写成通过。
+4. 只有要求发版时才按下文更新版本与说明、打 fork tag；开 PR 或合并本身不等于已发布。
+
+## 上游贡献 PR：进 `spacering-net/codeg:main`
+
+1. 在官方 checkout 先跑 `git status --short --branch`、`git remote -v`，确认干净后 `git fetch origin main`，从该 checkout 的 `origin/main` 创建独立功能分支。不要从 fork `main` 拉贡献分支。
+2. 只移植本次获准贡献的行为和回归测试。仅当功能 commit 干净且官方语义兼容时才 `cherry-pick`；否则按官方实现做最小补丁。比如侧栏排序要保留已有的空分组投放和移出分组，不能整段覆盖。
+3. 验证后提交，用 `git log --oneline origin/main..HEAD` 与 `git diff --stat origin/main...HEAD` 检查 PR 范围；版本号、签名/更新源、fork CI、用户数据目录及本文件都不进上游。没有真机验证就如实注明。
+4. 将当前分支推到自有 fork，再以该分支为 source、官方 `main` 为 target。下面用侧栏 PR 的分支名举例（新 PR 换成实际分支名）：
+
+   ```bash
+   branch=fix/sidebar-folder-drag-intent
+   git push https://github.com/Xeubad/codeg.git "HEAD:refs/heads/${branch}"
+   gh api "repos/Xeubad/codeg/git/ref/heads/${branch}" --jq .object.sha
+   gh pr create --repo spacering-net/codeg --base main --head "Xeubad:${branch}"
+   ```
+
+   远端 SHA 应与本地 `git rev-parse HEAD` 一致；创建后用 `gh pr view <编号> --repo spacering-net/codeg --json state,url,baseRefName,headRefName,headRefOid` 回查，确认 `OPEN`、目标 `main` 和正确的提交。只在本地 commit 或只推了分支，都不算已开 PR。已跑通的例子：[上游 PR #1439](https://github.com/spacering-net/codeg/pull/1439)。
+
+### 推送超时：在实际执行 Git 的 shell 检查代理
+
+`proxy_on` 是交互式 zsh 的函数，不是全局开关。`whence -w proxy_on` 只能确认函数存在；真正生效要看该进程的代理环境和 GitHub 连通性。Alma 非交互命令可能没继承终端代理，即使 `gh api` 可通，Git HTTPS 仍可能超时。
+
+```bash
+/bin/zsh -lic 'whence -w proxy_on; for k in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; do printenv "$k" >/dev/null && printf "%s 已设置\n" "$k"; done; curl -sS -o /dev/null --connect-timeout 8 --max-time 15 -w "CONNECT=%{http_connect} HTTP=%{http_code}\n" https://github.com/Xeubad/codeg'
+```
+
+在 macOS 本机，已经用同一个 `zsh -lic` 环境测到 `CONNECT=200 HTTP=200` 并成功推送。如果变量没加载，在当前交互式终端运行 `proxy_on` 后复测，并在同一个 shell 执行 Git；不要改 Git 全局配置，也不要打印带账号或密码的代理地址。zsh 拼接 refspec 时用 `${branch}`，避免冒号被解析成变量修饰符。推送失败先回查 fork 分支和 PR 是否实际存在，再决定重试。
 
 ## 身份文件 vs 功能文件
 
 判断口诀：**改行为 → 可以给上游；改"我是谁" → 只有本地。**
-当前不向上游提 PR，所以这份拆分**只在两种情况下才需要**：① 你哪天改主意想 PR；② 你想把某个功能单独 revert 掉。日常提交混着也没关系。
+身份改动与功能改动分开提交，方便挑选上游补丁或单独回退。可上游不等于默认发给上游，PR 去向按上文判断。
 
 ### 身份（永远不要出现在上游 PR 里）
 
@@ -35,13 +70,16 @@
 `src/components/**`、`src/lib/**`、`src-tauri/src/skills/**`、`src-tauri/src/commands/**`、
 `src-tauri/src/acp/**`、i18n 文案、除身份断言外的测试、`Cargo.toml` 的 `[profile]` 段。
 
-## 提交前（每次都要）
+## 提交前检查
 
-要提上游之前，跑一次（日常提交不需要）：
+在 fork checkout 可用以下命令检查暂存区或候选功能提交：
 
 ```bash
-node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
+node scripts/xeu/check-split.mjs       # 检查暂存区；身份与功能混装会退出 1
+node scripts/xeu/check-split.mjs HEAD  # 检查已提交的改动
 ```
+
+脚本只做初筛：即使返回 0，也可能是纯身份改动；上游 PR 仍需人工核对完整 diff。官方 checkout 不依赖 fork 脚本。
 
 规则：
 
@@ -52,7 +90,7 @@ node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
    git add <身份文件> && git commit -m "chore(fork): …"
    ```
 2. 可上游的 commit 里，`git show --stat` 不能出现身份文件。
-3. 改了 Rust 跑 `cargo check --lib --bins`；改了前端跑 `npx tsc --noEmit` + `npx vitest run <目录>`。
+3. 改了 Rust 跑 `cargo check --manifest-path src-tauri/Cargo.toml --lib --bins`；改了前端用 `pnpm exec tsc --noEmit`、`pnpm exec vitest run <相关路径>` 和 `pnpm exec eslint <改动文件>`。
 
 ## 版本号规则（拉上游 vs 自己开发）
 
@@ -66,7 +104,7 @@ node scripts/xeu/check-split.mjs      # 混装会列出两组文件并 exit 1
 - 例：`0.47.0-xeu.1` 拉上游 0.51.1 → `0.51.1-xeu.1`；再自己改功能 → `0.51.1-xeu.2`。
 - 脚本一次同步 4 个文件：`package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`。
 - `CHANGELOG-xeu.md` **不自动改**——发版说明要人写，在顶部加对应版本的章节。
-- 每次改完版本：确认 `CHANGELOG-xeu.md` 有该版本章节 → commit → 在顶部加 CHANGELOG → 打 tag `v<完整版本>` → push tag 触发 CI。
+- 发版前在 `CHANGELOG-xeu.md` 顶部补齐对应版本的说明，与版本改动一起提交并走 fork PR；合并并核对远端 `main` 后，才对该提交打 tag `v<完整版本>` 并 push 触发 Release。仅文档或不打算发版的改动不必单独 bump。
 - 不要手动改这 4 个文件里的版本号，避免漏改一个导致 release 版本对不上。
 
 ## Test CI：macOS 桌面测试链接
@@ -78,10 +116,10 @@ macOS 任务默认上限为 120 分钟，勾选链接时为 300 分钟。Run `47
 ## 发布与程序内更新（自建闭环）
 
 ```
-改代码 → pnpm dev 手测 → commit → push
-      → git tag v<tauri.conf 里的 version> && git push origin <tag>
+改代码 → 定向测试 / pnpm dev 手测 → commit → fork PR → 合并并核对 main
+      → 对合并提交打 v<tauri.conf 里的 version> → git push origin <tag>
       → Actions: 构建 + 签名 → 发布 release（含 latest.json）
-      → 客户端点「检查更新」→ 下载自己仓库的 .app.tar.gz → 签名校验 → 覆盖安装
+      → 客户端点「检查更新」→ 下载对应平台的更新包 → 签名校验 → 覆盖安装
 ```
 
 - 工作流：`.github/workflows/release-xeu.yml`（macOS arm64 出 dmg；Linux x86_64 出 deb + AppImage；publish 合并成一份 latest.json）
@@ -127,8 +165,6 @@ macOS 任务默认上限为 120 分钟，勾选链接时为 300 分钟。Run `47
 
 **私钥或密码丢失 = 所有已安装的客户端再也收不到更新**（只能手动重装）。所以：把这两个文件备份到密码管理器或另一台机器，别只放本机。
 
-若哪天要提上游 PR（目前不做）：从 `upstream/main` 开分支、`git cherry-pick` 功能 commit，确保 diff 里没有身份文件，再用 `gh pr create --repo spacering-net/codeg`。
-
 ### 清理失败的 CI run（GH Actions 面板）
 
 跑废的 run 会堆在 Actions 页，删掉让面板只剩 green。`gh run delete` 只接受
@@ -152,17 +188,13 @@ gh api "repos/Xeubad/codeg/actions/runs?status=cancelled" --jq '.total_count'
 2026-12-05 实测一次清掉 19 个（6 failure + 13 cancelled）。只删 run 记录，
 不影响 release / tag / 产物。
 
-## 合并上游
+## 同步官方版本到 fork（不是上游贡献 PR）
 
-```bash
-git switch main && git fetch upstream && git merge upstream/main
-# 身份冲突一律保留本地
-git checkout --ours src-tauri/tauri.conf.json package.json src-tauri/Cargo.toml
-git add -A && git commit
-# 更新版本：node scripts/xeu/bump-version.mjs upstream <上游版号>
-```
+在二开 checkout 操作：从已对齐 `origin/main` 的 fork 主线拉 `sync/upstream-<版本>` 分支，再合并所选官方 release tag 或已核对的 `upstream/main`。保留 Git 合并祖先关系，不把同步 PR squash/rebase 到 fork `main`，方便下次继续合并。
 
-合完立刻自检三件套：
+解决冲突时，保留 fork 的身份、数据目录、更新源、签名和发布配置，同时逐项吸收官方改动；`package.json`、`Cargo.toml` 等混合文件不能整份选 `ours`。用 `node scripts/xeu/bump-version.mjs upstream <上游版号>` 更新基础号并保留 `-xeu.N`，需要发版时同时补 `CHANGELOG-xeu.md`。提交后开中文 PR 到 `Xeubad/codeg:main`，合并、核对 SHA 后再按授权发版。
+
+同步分支提交前自检三件套：
 
 ```bash
 node -p "require('./src-tauri/tauri.conf.json').identifier"   # app.codeg.xeu
@@ -200,7 +232,7 @@ grep -n 'name = "codeg-xeu"' src-tauri/Cargo.toml
 
 ## 禁止
 
-- 不要从 `main` 开分支提上游 PR（会带身份）。
+- 不要从二开 checkout 的 `main` 开分支提上游 PR；使用上文的官方 checkout 和官方 `origin/main`。
 - 不要为了"统一"把 `identifier` 改回 `app.codeg`。
 - 不要把 `env`、凭据、个人路径写进任何提交给上游的文件。
 - 不要删 `.alma-snapshots/` 之外的构建产物时顺手删 `out/`。
