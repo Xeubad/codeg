@@ -6,7 +6,13 @@
 ## 仓库路径与 PR 去向
 
 - **二开 checkout**：`/Users/xeu/Desktop/Work/Project/codeg`。`origin = Xeubad/codeg`，`upstream = spacering-net/codeg`；在这里日常二开、同步官方版本和独立发版。
-- **官方对照（只读）**：`/Users/xeu/Desktop/Work/Project/tmp/codeg`，或 `git worktree add ../codeg-upstream upstream/main`。`origin = spacering-net/codeg`；**只用来读代码、比行为**，不在其中建分支或提交。上游补丁在二开 checkout 里从 `upstream/main` 拉分支做，推到 `Xeubad/codeg` 的功能分支，不直接推官方 `origin`。
+- **官方对照（只读）**：本仓库里的本地分支 `upstream-main`，跟踪 `upstream/main`。看官方更新用：
+
+  ```bash
+  git switch upstream-main && git pull --ff-only
+  ```
+
+  **只读**：不在其中建分支、提交或改文件。不再使用 `/Users/xeu/Desktop/Work/Project/tmp/codeg`，该目录可以删除。上游补丁在二开 checkout 里从 `upstream/main` 拉 `upstream/<主题>` 分支做，推到 `Xeubad/codeg` 的功能分支，不直接推官方 `origin`。
 
 **默认提自己的 fork**：二开功能、修复、文档和官方版本同步都走 `Xeubad/codeg:main`。只有 xeu 明确指定某项改动要贡献时，才另开 `spacering-net/codeg:main` 的上游 PR。两类 PR 的标题、正文都用中文。上游是否接收不影响 `codeg-xeu` 独立发版和更新。
 
@@ -18,7 +24,7 @@
 |---|---|---|---|
 | **上游贡献** | 从 `upstream/main` 拉 `upstream/<主题>` 分支 | 提给 `spacering-net/codeg:main` 的补丁 | 只含功能改动；不含身份、版本、发布配置、fork 文档 |
 | **二开发版** | fork `main` 上的功能分支 | 合并后打 `v*-xeu*` tag 发版 | 身份与功能分开提交；按自身节奏发版，不等上游 |
-| **只读对照** | 官方 checkout 或 `upstream` remote | 读代码、比对行为 | **不在其中建分支、提交或改文件**；要动手就换到贡献线 |
+| **只读对照** | 本地分支 `upstream-main`（跟踪 `upstream/main`） | 读代码、比对官方更新 | **不在其中建分支、提交或改文件**；要动手就换到贡献线 |
 
 **对照环境建议用 worktree，不要长期维持第二个 clone**：
 
@@ -51,7 +57,7 @@ git worktree remove ../codeg-upstream              # 用完即弃
 
 ## 上游贡献 PR：进 `spacering-net/codeg:main`
 
-1. 在二开 checkout 里先 `git fetch upstream main`，从 `upstream/main` 创建 `upstream/<主题>` 分支；不要从 fork `main` 拉贡献分支，也不要在只读对照目录里建分支。需要干净的官方树对照时用 `git worktree add ../codeg-upstream upstream/main`，用完删掉。
+1. 在二开 checkout 里先 `git fetch upstream main`，从 `upstream/main` 创建 `upstream/<主题>` 分支；不要从 fork `main` 拉贡献分支，也不要在只读对照目录里建分支。需要并排看两棵树时才用 `git worktree add ../codeg-upstream upstream/main`，看完删掉；日常看更新切到 `upstream-main` 即可。
 2. 只移植本次获准贡献的行为和回归测试。仅当功能 commit 干净且官方语义兼容时才 `cherry-pick`；否则按官方实现做最小补丁。比如侧栏排序要保留已有的空分组投放和移出分组，不能整段覆盖。
 3. 验证后提交，用 `git log --oneline origin/main..HEAD` 与 `git diff --stat origin/main...HEAD` 检查 PR 范围；版本号、签名/更新源、fork CI、用户数据目录及本文件都不进上游。没有真机验证就如实注明。
 4. 将当前分支推到自有 fork，再以该分支为 source、官方 `main` 为 target。下面用侧栏 PR 的分支名举例（新 PR 换成实际分支名）：
