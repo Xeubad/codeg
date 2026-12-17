@@ -136,6 +136,15 @@ pub struct SegmentState {
     pub overflow_compacted: bool,
     #[serde(default)]
     pub streaks: Streaks,
+    /// Why auto-compaction is paused on this segment, when it is: `failures`
+    /// (they kept failing) or `ineffective` (they did not bring the context
+    /// down). Read by the status panel; the flag column is the authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<String>,
+    /// No automatic compaction on this segment until then: one just settled,
+    /// started or not. A forced one and the owner's do not wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_cooldown_until: Option<DateTime<Utc>>,
     #[serde(default)]
     pub handoff_trimmed: bool,
     /// For a worker: the fingerprint of the owner's profile (the primary's
@@ -1520,12 +1529,21 @@ impl PersonalAgentEngine {
                 self.emit(PersonalAgentChange::Status);
             }
             AcpEvent::UsageUpdate { used, size } => {
+                let (epoch, seq) = match self.manager.get_state(&env.connection_id).await {
+                    Some(st) => {
+                        let st = st.read().await;
+                        (Some(st.usage_epoch), Some(st.usage_seq))
+                    }
+                    None => (None, None),
+                };
                 let reading = compact::occupancy_percent(Some(*used), Some(*size)).map(|percent| {
                     UsageReading {
                         percent,
                         used: Some(*used),
                         size: Some(*size),
                         source: "live",
+                        epoch,
+                        seq,
                     }
                 });
                 let mut st = self.state.lock().await;
@@ -2389,13 +2407,46 @@ impl PersonalAgentEngine {
 
     async fn live_reading(&self, conn_id: &str) -> Option<UsageReading> {
         let state = self.manager.get_state(conn_id).await?;
-        let usage = state.read().await.usage.clone()?;
+        let state = state.read().await;
+        let usage = state.usage.clone()?;
         let percent = compact::occupancy_percent(Some(usage.used), Some(usage.size))?;
         Some(UsageReading {
             percent,
             used: Some(usage.used),
             size: Some(usage.size),
             source: "live",
+            epoch: Some(state.usage_epoch),
+            seq: Some(state.usage_seq),
+        })
+    }
+
+    /// The live reading of the segment's own connection, and nothing else:
+    /// no transcript fallback. Used for the automatic decision — a full-file
+    /// read is too slow to do before every delivery, and an inferred
+    /// transcript may describe a session this one is not. When the segment
+    /// names its agent session, a connection running another gives no
+    /// reading at all.
+    async fn fresh_live_reading(
+        &self,
+        conn_id: &str,
+        agent_session_id: Option<&str>,
+    ) -> Option<UsageReading> {
+        let state = self.manager.get_state(conn_id).await?;
+        let state = state.read().await;
+        if let (Some(own), Some(named)) = (state.external_id.as_deref(), agent_session_id) {
+            if own != named {
+                return None;
+            }
+        }
+        let usage = state.usage.clone()?;
+        let percent = compact::occupancy_percent(Some(usage.used), Some(usage.size))?;
+        Some(UsageReading {
+            percent,
+            used: Some(usage.used),
+            size: Some(usage.size),
+            source: "live",
+            epoch: Some(state.usage_epoch),
+            seq: Some(state.usage_seq),
         })
     }
 
@@ -2444,6 +2495,8 @@ impl PersonalAgentEngine {
             used: stats.context_window_used_tokens,
             size: stats.context_window_max_tokens,
             source: "transcript",
+            epoch: None,
+            seq: None,
         })
     }
 
@@ -2534,14 +2587,38 @@ impl PersonalAgentEngine {
             let seg_state = SegmentState::parse(&session.segment.state);
             let settings = settings_of(&row);
             let skip_once = std::mem::take(&mut self.state.lock().await.skip_compaction_once);
+            // Only the current connection's own live report may trigger an
+            // automatic compaction: a transcript is read whole (too slow for
+            // every delivery) and may describe another session.
             let reading = self
-                .context_reading(&session.conn_id, session.segment.conversation_id)
+                .fresh_live_reading(
+                    &session.conn_id,
+                    session.segment.agent_session_id.as_deref(),
+                )
                 .await;
+            let cooldown = seg_state
+                .auto_compact_cooldown_until
+                .map(|until| until > Utc::now())
+                .unwrap_or(false);
+            if let Some(r) = reading {
+                tracing::debug!(
+                    segment = session.segment.id,
+                    source = r.source,
+                    used = r.used,
+                    size = r.size,
+                    percent = r.percent,
+                    threshold = settings.auto_compact_percent,
+                    paused = session.segment.auto_compact_paused,
+                    cooldown,
+                    "personal agent compaction check"
+                );
+            }
             let decision = compaction::decide(
                 seg_state.force_compact,
                 settings.auto_compact_percent,
                 session.segment.auto_compact_paused,
                 skip_once,
+                cooldown,
                 reading.map(|r| r.percent),
             );
             // Notes were just taken for this compaction (7.7): not again.
@@ -3266,6 +3343,15 @@ impl PersonalAgentEngine {
                 }),
             )
             .await;
+            // One automatic attempt that never left still counts: the next
+            // one waits out the cooldown, and the owner's message goes now.
+            if initiator == CompactInitiator::Auto && !forced {
+                let until = Utc::now() + compaction::AUTO_COMPACT_COOLDOWN;
+                self.update_segment_state(session.segment.id, |s| {
+                    s.auto_compact_cooldown_until = Some(until);
+                })
+                .await;
+            }
             self.state.lock().await.skip_compaction_once = true;
             return Err(format!("compaction not sent: {e}"));
         }
@@ -4711,16 +4797,50 @@ impl PersonalAgentEngine {
                 }
             }
             let settings = settings_of(&row);
-            let reading = self.context_reading(&turn.conn_id, seg.conversation_id).await;
+            // Judged on the live reading only, as the automatic decision is.
+            let reading = self
+                .fresh_live_reading(&turn.conn_id, seg.agent_session_id.as_deref())
+                .await;
             // Read and written in one hold: what changed in the state
             // meanwhile stays.
             let mut paused = false;
+            let mut skip = None;
+            // Compared by the frame's own seq and window, never by its
+            // numbers: a newer frame may carry the same used/size.
+            let sample = reading.and_then(|r| match (r.epoch, r.seq, r.size) {
+                (Some(epoch), Some(seq), Some(size)) => {
+                    Some(compaction::UsageSample { epoch, seq, size })
+                }
+                _ => None,
+            });
             self.update_segment_state(seg.id, |state| {
-                paused = state
-                    .streaks
-                    .after_turn(settings.auto_compact_percent, reading.map(|r| r.percent));
+                match state.streaks.after_turn(
+                    settings.auto_compact_percent,
+                    reading.map(|r| r.percent),
+                    sample,
+                ) {
+                    compaction::Judge::Idle => {}
+                    compaction::Judge::Judged { pause, .. } => {
+                        if pause {
+                            paused = true;
+                            state.paused_reason = Some("ineffective".to_string());
+                        }
+                    }
+                    compaction::Judge::Skipped(reason) => skip = Some(reason),
+                }
             })
             .await;
+            if let Some(reason) = skip {
+                // Numbers and source only — never the transcript.
+                tracing::debug!(
+                    "[personal_agent] compaction not judged: {reason} \
+                     (used={:?} size={:?} source={:?} percent={:?})",
+                    reading.and_then(|r| r.used),
+                    reading.and_then(|r| r.size),
+                    reading.map(|r| r.source),
+                    reading.map(|r| r.percent),
+                );
+            }
             if paused {
                 let _ = svc::set_segment_paused(&self.db.conn, seg.id, true).await;
                 self.marker(
@@ -4846,6 +4966,18 @@ impl PersonalAgentEngine {
             let _ = svc::bump_compactions(&self.db.conn, turn.segment_id, run.initiator).await;
         }
         let mut pause = false;
+        // The sample the compaction settled on: the reading at its end, else
+        // the one it started from. The next turn judges only a later frame of
+        // the same session — same epoch, greater seq, unchanged window.
+        let settled = after.or(run.before).and_then(|r| match (r.epoch, r.seq, r.size) {
+            (Some(epoch), Some(seq), Some(size)) => {
+                Some(compaction::UsageSample { epoch, seq, size })
+            }
+            _ => None,
+        });
+        // An automatic attempt just settled — however it ended: the next one
+        // waits out the cooldown. Forced ones are overflows, not attempts.
+        let cooldown_until = Utc::now() + compaction::AUTO_COMPACT_COOLDOWN;
         self.update_segment_state(turn.segment_id, |s| {
             if ok {
                 s.needs_state_card = true;
@@ -4857,7 +4989,11 @@ impl PersonalAgentEngine {
                 }
             }
             if run.initiator == CompactInitiator::Auto && !run.forced {
-                pause = s.streaks.after_compaction(ok);
+                pause = s.streaks.after_compaction(ok, settled);
+                s.auto_compact_cooldown_until = Some(cooldown_until);
+                if pause {
+                    s.paused_reason = Some("failures".to_string());
+                }
             }
         })
         .await;
@@ -5646,7 +5782,12 @@ impl PersonalAgentEngine {
             return Ok(());
         };
         let _ = svc::set_segment_paused(&self.db.conn, seg.id, false).await;
-        self.update_segment_state(seg.id, |s| s.streaks.reset()).await;
+        self.update_segment_state(seg.id, |s| {
+            s.streaks.reset();
+            s.paused_reason = None;
+            s.auto_compact_cooldown_until = None;
+        })
+        .await;
         self.emit(PersonalAgentChange::Status);
         Ok(())
     }
@@ -6641,6 +6782,7 @@ pub(super) fn segment_info(seg: &segment_entity::Model) -> Option<SegmentInfo> {
         compactions_manual: seg.compactions_manual,
         compactions_agent: seg.compactions_agent,
         auto_compact_paused: seg.auto_compact_paused,
+        paused_reason: state.paused_reason,
     })
 }
 

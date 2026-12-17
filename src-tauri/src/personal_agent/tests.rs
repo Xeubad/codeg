@@ -896,7 +896,17 @@ async fn a_compaction_the_agent_reports_failed_counts_as_failed_and_two_pause() 
     let seg = svc::get_segment(&engine.db.conn, seg).await.unwrap().unwrap();
     assert_eq!(seg.compactions_auto, 0);
     assert!(seg.auto_compact_paused);
-    assert!(!SegmentState::parse(&seg.state).needs_state_card);
+    let state = SegmentState::parse(&seg.state);
+    assert!(!state.needs_state_card);
+    // The pause says why, and the attempt that caused it starts a cooldown.
+    assert_eq!(state.paused_reason.as_deref(), Some("failures"));
+    assert!(
+        state.auto_compact_cooldown_until.is_some(),
+        "{state:?}"
+    );
+    let snapshot = engine.snapshot().await;
+    let info = snapshot.status.segment.expect("the status names the segment");
+    assert_eq!(info.paused_reason.as_deref(), Some("failures"));
 }
 
 #[tokio::test]
@@ -4253,7 +4263,7 @@ async fn the_owners_language_lives_on_the_primarys_row_only() {
     );
     let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
     assert_eq!(v["prefs"]["tone"], "short");
-    assert_eq!(v["auto_compact_percent"], 50);
+    assert_eq!(v["auto_compact_percent"], 0);
     let v: serde_json::Value = serde_json::from_str(&crate::models::personal_agent::merge_settings_json(
         r#"{"prefs":{"tone":"short"}}"#,
         &PersonalAgentSettings::default(),

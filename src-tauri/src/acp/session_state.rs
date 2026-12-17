@@ -198,6 +198,24 @@ pub struct UsageInfo {
     pub size: u64,
 }
 
+/// A fresh identifier for one usage-sample stream: this process instance, one
+/// connection, one native session. Starts from the wall clock so a restarted
+/// process never re-issues an identifier a persisted segment could still hold,
+/// and counts up inside the process. Never persisted; only compared in memory.
+pub(crate) fn next_usage_epoch() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    static BASE: OnceLock<u64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let base = *BASE.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+    });
+    base.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Snapshot-recoverable record of an IN-FLIGHT (running) sub-agent delegation,
 /// keyed (in `SessionState.active_delegations`) by the parent's
 /// `parent_tool_use_id`.
@@ -530,6 +548,19 @@ pub struct SessionState {
     pub rewind_hold: Option<crate::acp::rewind::RewindHold>,
     pub available_commands: Vec<AvailableCommandInfo>,
     pub usage: Option<UsageInfo>,
+    /// How many `UsageUpdate` frames this state has applied — the identity of
+    /// its last usage sample. Two frames can carry identical `used`/`size`, so
+    /// a reading carried between turns (see the personal agent's compaction
+    /// judgement) is told apart from a newer one by this count, never by its
+    /// values. Backend-internal; not carried on `to_snapshot()`.
+    pub usage_seq: u64,
+    /// The usage-sample stream this state's `usage_seq` counts: this process
+    /// instance, this connection, this native session. A new `SessionStarted`
+    /// with another `external_id` starts a new stream, and a restarted process
+    /// never reuses one — so a sample persisted with a segment is never
+    /// compared as if it came from the same live session. See
+    /// [`next_usage_epoch`].
+    pub usage_epoch: u64,
     /// The follow-up prompt the agent last predicted (`AcpEvent::PromptSuggestion`),
     /// offered by the composer while it is empty. Cleared when a prompt starts,
     /// as the frontend reducer clears it, and when the connection moves to
@@ -1082,6 +1113,8 @@ impl SessionState {
             rewind_hold: None,
             available_commands: Vec::new(),
             usage: None,
+            usage_seq: 0,
+            usage_epoch: next_usage_epoch(),
             prompt_suggestion: None,
             wants_prompt_suggestions,
             claude_settings: None,
@@ -1349,6 +1382,10 @@ impl SessionState {
             AcpEvent::SessionStarted { session_id } => {
                 if self.external_id.as_deref() != Some(session_id.as_str()) {
                     self.external_id_changed_at = Some(std::time::SystemTime::now());
+                    // Another native session: its usage samples are not this
+                    // one's, and no earlier sample compares with them.
+                    self.usage_seq = 0;
+                    self.usage_epoch = next_usage_epoch();
                     // The AIR task table is keyed to the session we just left.
                     // Its rows can never settle here again: the adapter
                     // publishes their terminal frames on the OLD session id, and
@@ -1498,6 +1535,8 @@ impl SessionState {
                 self.available_commands = commands.clone();
             }
             AcpEvent::UsageUpdate { used, size } => {
+                // Every frame is a new sample, even when its numbers repeat.
+                self.usage_seq = self.usage_seq.saturating_add(1);
                 self.usage = Some(UsageInfo {
                     used: *used,
                     size: *size,
