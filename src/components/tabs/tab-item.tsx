@@ -1,10 +1,11 @@
 "use client"
 
-import { memo, useCallback, useEffect, useMemo, useRef } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Reorder } from "motion/react"
 import type { PanInfo } from "motion/react"
-import { X } from "lucide-react"
+import { Sparkles, X } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { useConversationTitleEnabled } from "@/lib/conversation-title-prefs"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
 import {
   acquireDragSelectionGuard,
@@ -26,6 +27,7 @@ import {
 import { useLongPressDrag } from "@/hooks/use-long-press-drag"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import type { SplitDirection } from "@/lib/tab-group-layout"
+import { ConversationTitleDialog } from "./conversation-title-dialog"
 
 /** A group this tab could move to (every group EXCEPT the tab's own), labeled
  *  by its traversal-order number and its selected tab's title. */
@@ -121,6 +123,9 @@ export const TabItem = memo(function TabItem({
   onTouchSortingEnd,
 }: TabItemProps) {
   const t = useTranslations("Folder.tabs")
+  const conversationTitleEnabled = useConversationTitleEnabled()
+  const [titleTarget, setTitleTarget] = useState<number | null>(null)
+  if (!conversationTitleEnabled && titleTarget !== null) setTitleTarget(null)
   // 等待原因复用侧栏已翻译好的三种说法，不新增文案。
   const tSidebar = useTranslations("Folder.sidebar")
   const itemRef = useRef<HTMLDivElement>(null)
@@ -390,6 +395,17 @@ export const TabItem = memo(function TabItem({
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          {conversationTitleEnabled && tab.conversationId != null && (
+            <>
+              <ContextMenuItem
+                onSelect={() => setTitleTarget(tab.conversationId)}
+              >
+                <Sparkles aria-hidden />
+                {t("generateTitle")}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+            </>
+          )}
           <ContextMenuItem onSelect={handleClose}>{t("close")}</ContextMenuItem>
           <ContextMenuItem onSelect={handleCloseOthers}>
             {t("closeOthers")}
@@ -473,6 +489,13 @@ export const TabItem = memo(function TabItem({
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
+      {conversationTitleEnabled && titleTarget !== null && (
+        <ConversationTitleDialog
+          key={titleTarget}
+          conversationId={titleTarget}
+          onClose={() => setTitleTarget(null)}
+        />
+      )}
     </Reorder.Item>
   )
 })

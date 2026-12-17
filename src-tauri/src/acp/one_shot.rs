@@ -30,10 +30,14 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::acp::connection::{claude_catalog_label, claude_model_label_matches, SetterOutcome};
 use crate::acp::manager::ConnectionManager;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionAnswer;
-use crate::acp::types::{AcpEvent, ConnectionStatus, PermissionOptionInfo, PromptInputBlock};
+use crate::acp::types::{
+    AcpEvent, ConnectionStatus, PermissionOptionInfo, PromptInputBlock, SessionConfigKindInfo,
+    SessionConfigOptionInfo, SessionConfigSelectInfo,
+};
 use crate::acp::SessionState;
 use crate::cli_run::policy::{decide_permission, PermissionDecision, PermissionPolicy};
 use crate::db::AppDatabase;
@@ -146,6 +150,46 @@ pub struct OneShotRequest {
     pub mode_id: Option<String>,
     pub config_values: BTreeMap<String, String>,
     pub prompt: String,
+    pub conversation_model: Option<ConversationModel>,
+}
+
+/// Model evidence for the source conversation. Saved selectors are keyed by
+/// the agent's option IDs, so only the new session's model selector is read.
+#[derive(Debug, Clone)]
+pub struct ConversationModel {
+    pub live: Option<String>,
+    pub saved: BTreeMap<String, String>,
+    pub historical: Option<String>,
+}
+
+impl ConversationModel {
+    fn requested(&self, option_id: Option<&str>) -> Option<&str> {
+        let stored = |id| {
+            self.saved
+                .get(id)
+                .map(String::as_str)
+                .filter(|v| !v.trim().is_empty())
+        };
+        self.live
+            .as_deref()
+            .or_else(|| option_id.and_then(stored))
+            .or_else(|| stored("model"))
+            .or(self.historical.as_deref())
+    }
+}
+
+pub(crate) fn model_selector(
+    options: &[SessionConfigOptionInfo],
+) -> Option<(&str, &SessionConfigSelectInfo)> {
+    let mut selectors = options.iter().filter_map(|option| match &option.kind {
+        SessionConfigKindInfo::Select(select) => Some((option, select)),
+        SessionConfigKindInfo::Boolean(_) => None,
+    });
+    let (option, select) = selectors
+        .clone()
+        .find(|(option, _)| option.category.as_deref() == Some("model"))
+        .or_else(|| selectors.find(|(option, _)| option.id == "model"))?;
+    Some((option.id.as_str(), select))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -176,6 +220,7 @@ pub async fn run(
         mode_id,
         config_values,
         prompt,
+        conversation_model,
     } = request;
     let runtime_env =
         crate::commands::acp::build_session_runtime_env(db, agent_type, None, data_dir)
@@ -218,12 +263,22 @@ pub async fn run(
             "the agent process ended while it was starting".to_string(),
         ));
     };
+    if let Some(model) = conversation_model {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(OneShotError::Cancelled),
+            result = apply_conversation_model(manager, &connection_id, &state, agent_type, &model) => result?,
+        }
+    }
     // Subscribed under the read lock, so no event can slip between reading the
     // turn count and registering (see `ConnectionEventStream::subscribe`).
     let (mut rx, turns_before) = {
         let s = state.read().await;
         (s.event_stream().subscribe(), s.turns_completed)
     };
+    if cancel.is_cancelled() {
+        return Err(OneShotError::Cancelled);
+    }
     manager
         .send_prompt(
             &connection_id,
@@ -278,6 +333,119 @@ pub async fn run(
                 })));
             }
         }
+    }
+}
+
+async fn apply_conversation_model(
+    manager: &ConnectionManager,
+    connection_id: &str,
+    state: &Arc<RwLock<SessionState>>,
+    agent_type: AgentType,
+    model: &ConversationModel,
+) -> Result<(), OneShotError> {
+    if model.requested(None).is_none() && model.saved.is_empty() {
+        return Ok(());
+    }
+    let snapshot = match manager
+        .wait_for_session_options(connection_id, Duration::from_secs(60))
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let message = state
+                .read()
+                .await
+                .last_error
+                .as_ref()
+                .map(|error| error.message.clone());
+            return Err(OneShotError::Failed(
+                message.unwrap_or_else(|| error.to_string()),
+            ));
+        }
+    };
+    let selector = model_selector(&snapshot.config_options);
+    let Some(requested) = model.requested(selector.map(|(id, _)| id)) else {
+        return Ok(());
+    };
+    let failed = |reason: &str| {
+        OneShotError::Failed(format!(
+            "Could not use the conversation model {requested:?}: {reason}"
+        ))
+    };
+    let (id, select) =
+        selector.ok_or_else(|| failed("the agent did not expose a model selector"))?;
+    let value = model_option_value(agent_type, select, requested);
+    if select.current_value == value {
+        return Ok(());
+    }
+    let outcome = manager
+        .set_config_option_and_wait(connection_id, id.to_owned(), value.to_owned())
+        .await
+        .map_err(|error| failed(&error.to_string()))?;
+    match outcome {
+        SetterOutcome::Confirmed { current } if current == value => Ok(()),
+        SetterOutcome::Confirmed { current } => {
+            Err(failed(&format!("the agent selected {current:?}")))
+        }
+        SetterOutcome::Refused { message } => Err(failed(&message)),
+        SetterOutcome::NotExecuted => Err(failed("the agent did not apply the model")),
+        SetterOutcome::Accepted => {
+            // Some adapters acknowledge their model switch without returning
+            // a selector payload. Require the session to show the selected model.
+            let session = state.read().await;
+            if session
+                .config_options
+                .as_deref()
+                .and_then(model_selector)
+                .is_some_and(|(_, select)| select.current_value == value)
+            {
+                Ok(())
+            } else {
+                Err(failed("the agent did not confirm the selected model"))
+            }
+        }
+    }
+}
+
+/// An archived transcript may name a Claude alias by the model it ran, or
+/// record a Pi model ID without its picker’s provider prefix. Resolve these
+/// spellings only when exactly one offered option matches.
+fn model_option_value<'a>(
+    agent_type: AgentType,
+    select: &'a SessionConfigSelectInfo,
+    requested: &'a str,
+) -> &'a str {
+    if !matches!(agent_type, AgentType::ClaudeCode | AgentType::Pi)
+        || select.current_value == requested
+    {
+        return requested;
+    }
+    let options = select
+        .options
+        .iter()
+        .chain(select.groups.iter().flat_map(|group| &group.options));
+    if options.clone().any(|option| option.value == requested) {
+        return requested;
+    }
+    let catalog = claude_catalog_label(requested);
+    let mut aliases = options.filter(|option| {
+        if agent_type == AgentType::Pi {
+            option
+                .value
+                .split_once('/')
+                .is_some_and(|(_, id)| id == requested)
+        } else {
+            claude_model_label_matches(
+                requested,
+                catalog.as_deref(),
+                &option.name,
+                option.description.as_deref(),
+            )
+        }
+    });
+    match (aliases.next(), aliases.next()) {
+        (Some(option), None) => &option.value,
+        _ => requested,
     }
 }
 
@@ -493,6 +661,121 @@ impl Drop for DisconnectOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn title_model_switch_uses_the_advertised_selector_and_checks_the_reply() {
+        use crate::acp::connection::ConnectionCommand;
+
+        let manager = ConnectionManager::new();
+        let agent_type = AgentType::Codex;
+        let mut commands = manager
+            .insert_test_connection_live("title", agent_type, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("title").await.unwrap();
+        {
+            let mut state = state.write().await;
+            state.selectors_ready = true;
+            state.config_options = Some(vec![SessionConfigOptionInfo {
+                id: "active-model".into(),
+                name: "Model".into(),
+                description: None,
+                category: Some("model".into()),
+                kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                    current_value: "agent-default".into(),
+                    options: vec![],
+                    groups: vec![],
+                }),
+                recommended_value: None,
+            }]);
+        }
+        let agent = tokio::spawn(async move {
+            for current in ["my-model", "agent-default"] {
+                let ConnectionCommand::SetConfigOption {
+                    config_id,
+                    value_id,
+                    reply,
+                } = commands.recv().await.unwrap()
+                else {
+                    panic!("expected to set the model before the prompt")
+                };
+                assert_eq!(config_id, "active-model");
+                assert_eq!(value_id, "my-model");
+                reply
+                    .unwrap()
+                    .send(Ok(SetterOutcome::Confirmed {
+                        current: current.into(),
+                    }))
+                    .unwrap();
+            }
+        });
+        let model = ConversationModel {
+            live: None,
+            saved: BTreeMap::from([
+                ("active-model".into(), "my-model".into()),
+                ("effort".into(), "high".into()),
+            ]),
+            historical: Some("old-model".into()),
+        };
+        assert_eq!(
+            apply_conversation_model(&manager, "title", &state, agent_type, &model).await,
+            Ok(())
+        );
+        let error = apply_conversation_model(&manager, "title", &state, agent_type, &model)
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("the agent selected \"agent-default\""));
+        agent.await.unwrap();
+    }
+
+    #[test]
+    fn claude_history_can_match_an_alias_for_the_same_model() {
+        use crate::acp::types::SessionConfigSelectOptionInfo;
+
+        let select = SessionConfigSelectInfo {
+            current_value: "fable".into(),
+            options: vec![SessionConfigSelectOptionInfo {
+                value: "fable".into(),
+                name: "Fable 5.2".into(),
+                description: None,
+                reasoning_efforts: None,
+            }],
+            groups: vec![],
+        };
+        assert_eq!(
+            model_option_value(AgentType::ClaudeCode, &select, "claude-fable-5-2"),
+            "fable"
+        );
+        assert_eq!(
+            model_option_value(AgentType::ClaudeCode, &select, "claude-fable-5-1"),
+            "claude-fable-5-1"
+        );
+    }
+
+    #[test]
+    fn pi_history_uses_a_bare_model_id_only_when_unambiguous() {
+        let row = |value: &str| crate::acp::types::SessionConfigSelectOptionInfo {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            reasoning_efforts: None,
+        };
+        let mut select = SessionConfigSelectInfo {
+            current_value: "provider-a/my-model".into(),
+            options: vec![row("provider-a/my-model")],
+            groups: vec![],
+        };
+        assert_eq!(
+            model_option_value(AgentType::Pi, &select, "my-model"),
+            "provider-a/my-model"
+        );
+        select.options.push(row("provider-b/my-model"));
+        assert_eq!(
+            model_option_value(AgentType::Pi, &select, "my-model"),
+            "my-model"
+        );
+    }
 
     #[test]
     fn claude_sessions_get_no_tools_no_history_and_their_own_prompt() {

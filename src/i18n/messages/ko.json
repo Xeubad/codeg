@@ -2020,6 +2020,8 @@
     "actionFailed": "작업 실패: {message}"
   },
   "GeneralSettings": {
+    "conversationTitleEnabled": "AI 대화 제목",
+    "conversationTitleDescription": "대화 탭의 우클릭 메뉴에서 해당 대화의 모델로 제목을 생성하고 확인한 뒤 저장할 수 있습니다. 사용 모델을 알 수 없으면 해당 대화 에이전트의 기본 모델을 사용합니다.",
     "loading": "로딩 중...",
     "sectionTitle": "일반",
     "sectionDescription": "기본 터미널, 렌더링 가속, @ 멘션 패널, 창을 닫을 때의 동작, 알림과 알림음 등 공용 환경설정을 한곳에서 관리합니다.",
@@ -2077,6 +2079,23 @@
     "title": "커밋",
     "invalidFolderId": "유효하지 않은 폴더 ID",
     "loadingRepo": "저장소를 불러오는 중..."
+  },
+  "ConversationTitleGeneration": {
+    "title": "AI로 제목 생성",
+    "description": "제안된 제목을 확인하고 필요한 경우 편집한 뒤 저장하세요.",
+    "generating": "제목 생성 중…",
+    "suggestedTitle": "제안 제목",
+    "cancel": "취소",
+    "retry": "다시 생성",
+    "save": "저장",
+    "errors": {
+      "noContent": "요약할 텍스트가 없는 대화입니다.",
+      "timeout": "제목 생성 시간이 초과되었습니다.",
+      "emptyAnswer": "에이전트가 사용할 수 있는 제목을 반환하지 않았습니다.",
+      "cancelled": "생성을 중지했습니다.",
+      "invalidTitle": "한 줄로 짧은 제목을 입력하세요.",
+      "titleChanged": "제목이 변경되었거나 대화가 삭제되었습니다. 현재 제목을 사용하려면 다시 생성하세요."
+    }
   },
   "CommitMessageGeneration": {
     "generate": "커밋 메시지 생성",
@@ -2775,6 +2794,7 @@
       "close": "닫기"
     },
     "tabs": {
+      "generateTitle": "AI로 제목 생성…",
       "closeConversationTab": "대화 탭 닫기",
       "close": "닫기",
       "closeOthers": "다른 항목 닫기",

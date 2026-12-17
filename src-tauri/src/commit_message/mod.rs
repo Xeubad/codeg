@@ -170,6 +170,7 @@ pub async fn generate(
             mode_id,
             config_values,
             prompt,
+            conversation_model: None,
         },
         &registration.token,
     )

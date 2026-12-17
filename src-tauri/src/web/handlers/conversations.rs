@@ -5,6 +5,9 @@ use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
+use crate::commands::conversation_title::{
+    self as title_commands, ConversationTitleGuard, GeneratedConversationTitle,
+};
 use crate::commands::conversations as conv_commands;
 use crate::models::*;
 
@@ -438,6 +441,7 @@ pub async fn update_conversation_status(
 pub struct UpdateConversationTitleParams {
     pub conversation_id: i32,
     pub title: String,
+    pub title_guard: Option<ConversationTitleGuard>,
 }
 
 pub async fn update_conversation_title(
@@ -448,6 +452,7 @@ pub async fn update_conversation_title(
         &state.db.conn,
         params.conversation_id,
         params.title,
+        params.title_guard,
     )
     .await?;
     conv_commands::emit_conversation_upsert(&state.emitter, &state.db.conn, params.conversation_id)
@@ -459,6 +464,41 @@ pub async fn update_conversation_title(
     )
     .await;
     Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateConversationTitleParams {
+    pub conversation_id: i32,
+    pub request_id: String,
+}
+
+pub async fn generate_conversation_title(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<GenerateConversationTitleParams>,
+) -> Result<Json<GeneratedConversationTitle>, AppCommandError> {
+    title_commands::generate_conversation_title_core(
+        &state.db,
+        &state.connection_manager,
+        &state.data_dir,
+        params.conversation_id,
+        &params.request_id,
+    )
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelConversationTitleGenerationParams {
+    pub request_id: String,
+}
+
+pub async fn cancel_conversation_title_generation(
+    Json(params): Json<CancelConversationTitleGenerationParams>,
+) -> Json<()> {
+    title_commands::cancel_conversation_title_generation_core(&params.request_id);
+    Json(())
 }
 
 #[derive(Deserialize)]

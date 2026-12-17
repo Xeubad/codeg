@@ -2020,6 +2020,8 @@
     "actionFailed": "Action failed: {message}"
   },
   "GeneralSettings": {
+    "conversationTitleEnabled": "AI conversation titles",
+    "conversationTitleDescription": "Generate and review a title from the conversation tab’s context menu. Codeg uses the model from that conversation, or its agent’s default model if the conversation’s model is unknown.",
     "loading": "Loading...",
     "sectionTitle": "General",
     "sectionDescription": "Centralized preferences for the default terminal, rendering acceleration, the @ mention panel, window close behavior, notifications and sounds.",
@@ -2077,6 +2079,23 @@
     "title": "Commit",
     "invalidFolderId": "Invalid folder ID",
     "loadingRepo": "Loading repository..."
+  },
+  "ConversationTitleGeneration": {
+    "title": "Generate title with AI",
+    "description": "Review the suggested title before saving it.",
+    "generating": "Generating title…",
+    "suggestedTitle": "Suggested title",
+    "cancel": "Cancel",
+    "retry": "Try again",
+    "save": "Save",
+    "errors": {
+      "noContent": "This conversation has no text to summarize.",
+      "timeout": "Title generation timed out.",
+      "emptyAnswer": "The agent did not return a usable title.",
+      "cancelled": "Generation was stopped.",
+      "invalidTitle": "Enter a short title on one line.",
+      "titleChanged": "The title changed or the conversation was removed. Generate again to use the current title."
+    }
   },
   "CommitMessageGeneration": {
     "generate": "Generate a commit message",
@@ -2775,6 +2794,7 @@
       "close": "Close"
     },
     "tabs": {
+      "generateTitle": "Generate title with AI…",
       "closeConversationTab": "Close conversation tab",
       "close": "Close",
       "closeOthers": "Close Others",

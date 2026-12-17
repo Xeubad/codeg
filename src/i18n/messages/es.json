@@ -2020,6 +2020,8 @@
     "actionFailed": "La acción falló: {message}"
   },
   "GeneralSettings": {
+    "conversationTitleEnabled": "Títulos de conversación con IA",
+    "conversationTitleDescription": "Genera y revisa un título desde el menú contextual de la pestaña. Codeg usa el modelo de esa conversación o, si se desconoce, el modelo predeterminado de su agente.",
     "loading": "Cargando...",
     "sectionTitle": "General",
     "sectionDescription": "Preferencias centralizadas para el terminal predeterminado, la aceleración de renderizado, el panel de menciones @, el comportamiento al cerrar la ventana, las notificaciones y los sonidos.",
@@ -2077,6 +2079,23 @@
     "title": "Confirmación",
     "invalidFolderId": "ID de carpeta no válido",
     "loadingRepo": "Cargando repositorio..."
+  },
+  "ConversationTitleGeneration": {
+    "title": "Generar título con IA",
+    "description": "Revisa el título sugerido antes de guardarlo.",
+    "generating": "Generando título…",
+    "suggestedTitle": "Título sugerido",
+    "cancel": "Cancelar",
+    "retry": "Volver a generar",
+    "save": "Guardar",
+    "errors": {
+      "noContent": "Esta conversación no contiene texto para resumir.",
+      "timeout": "Se agotó el tiempo para generar el título.",
+      "emptyAnswer": "El agente no devolvió un título válido.",
+      "cancelled": "Se detuvo la generación.",
+      "invalidTitle": "Introduce un título breve en una sola línea.",
+      "titleChanged": "El título cambió o la conversación se eliminó. Vuelve a generar con el título actual."
+    }
   },
   "CommitMessageGeneration": {
     "generate": "Generar mensaje de commit",
@@ -2775,6 +2794,7 @@
       "close": "Cerrar"
     },
     "tabs": {
+      "generateTitle": "Generar título con IA…",
       "closeConversationTab": "Cerrar pestaña de conversación",
       "close": "Cerrar",
       "closeOthers": "Cerrar otros",

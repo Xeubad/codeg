@@ -7,6 +7,7 @@ import {
   Loader2,
   Palette,
   RefreshCw,
+  Sparkles,
   SquareTerminal,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -36,6 +37,10 @@ import {
   updateSystemRenderingSettings,
   updateSystemTerminalSettings,
 } from "@/lib/api"
+import {
+  saveConversationTitleEnabled,
+  useConversationTitleEnabled,
+} from "@/lib/conversation-title-prefs"
 import { isDesktop } from "@/lib/platform"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import type { AvailableTerminalShells, TerminalShellOption } from "@/lib/types"
@@ -74,6 +79,7 @@ let processStartDisableHwAccel: boolean | null = null
 
 export function GeneralSettings() {
   const t = useTranslations("GeneralSettings")
+  const conversationTitleEnabled = useConversationTitleEnabled()
   // Backend-driven shell label keys are dynamic strings, so widen `t`
   // for that single call site rather than casting at every use.
   const tDynamic = t as unknown as (key: string) => string
@@ -517,6 +523,20 @@ export function GeneralSettings() {
         )}
 
         <MentionPanelSettingsSection />
+
+        <SettingsSection
+          icon={Sparkles}
+          title={t("conversationTitleEnabled")}
+          description={t("conversationTitleDescription")}
+          htmlFor="conversation-title-enabled"
+          control={
+            <Switch
+              id="conversation-title-enabled"
+              checked={conversationTitleEnabled}
+              onCheckedChange={saveConversationTitleEnabled}
+            />
+          }
+        />
 
         <CloseBehaviorSettingsSection />
 
