@@ -242,6 +242,26 @@ describe("the plan card", () => {
     expect(waitsForOwner(card(plan({ state: "draft" })))).toBe(true)
   })
 
+  it("a step sent back for a new config says why above its Confirm", () => {
+    const why =
+      "step 2 was approved on Dev's work config, and that config has changed since: it was not started. Confirm it again to run it on the new one."
+    const p = plan({
+      steps: [
+        step(1, { state: "done", ready: true }),
+        step(2, {
+          ready: true,
+          confirmed: false,
+          depends_on: [1],
+          error: why,
+        }),
+      ],
+      total: 2,
+    })
+    const { container } = draw(card(p))
+    expect(screen.getByText(why)).toBeTruthy()
+    expect(acts(container)).toContain("confirm:2")
+  })
+
   it("ignored as it stands, its buttons and its steps' fold away together", () => {
     usePersonalAgentActivity.setState({
       reads: {

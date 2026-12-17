@@ -586,6 +586,21 @@ pub async fn work_agent_on(db: &crate::db::AppDatabase, agent_type: AgentType) -
         .is_none_or(|s| s.enabled)
 }
 
+/// The work config a cross-assistant plan step binds itself to when it is
+/// approved: what would run it, as a stable string. The dispatcher's brief
+/// is left out — it is about the plan, not about what runs the work.
+pub fn work_fingerprint(w: &DispatchWorkSnapshot) -> String {
+    serde_json::json!({
+        "name": w.name,
+        "bot_uid": w.bot_uid,
+        "agent_type": w.agent_type,
+        "agent_options": w.agent_options,
+        "label_snapshot": w.label_snapshot,
+        "instructions": w.instructions,
+    })
+    .to_string()
+}
+
 pub fn work_of(d: &dispatch_entity::Model) -> DispatchWorkSnapshot {
     serde_json::from_str(&d.work_snapshot).unwrap_or(DispatchWorkSnapshot {
         name: String::new(),
@@ -712,9 +727,19 @@ impl PersonalAgentEngine {
     /// another in its settings.
     pub(super) async fn work_snapshot(&self) -> Result<DispatchWorkSnapshot, String> {
         let row = self.agent_row().await.ok_or("not set up")?;
-        let work = usable_work(&self.db, &row).await.ok_or(NO_WORK_AGENT)?;
+        self.snapshot_of_bot(&row).await
+    }
+
+    /// What runs a given assistant's work, as it is now. A plan step another
+    /// assistant's configured agent carries out takes its work config from
+    /// that assistant here; the dispatch itself stays the plan's own.
+    pub(super) async fn snapshot_of_bot(
+        &self,
+        row: &crate::db::entities::personal_agent::Model,
+    ) -> Result<DispatchWorkSnapshot, String> {
+        let work = usable_work(&self.db, row).await.ok_or(NO_WORK_AGENT)?;
         Ok(DispatchWorkSnapshot {
-            name: super::messages::display_name(&row),
+            name: super::messages::display_name(row),
             bot_uid: row.uid.clone(),
             agent_type: work.agent_type,
             agent_options: work.agent_options,
@@ -732,6 +757,19 @@ impl PersonalAgentEngine {
         self: &std::sync::Arc<Self>,
         v: ValidDispatch,
         auth: DispatchAuth,
+    ) -> Result<DispatchMade, String> {
+        self.record_dispatch_with(v, auth, None).await
+    }
+
+    /// [`Self::record_dispatch`] with the work config named outright: a plan
+    /// step another assistant's configured agent carries out. Only what runs
+    /// the work is taken from it — the dispatch's ownership (its assistant,
+    /// its operation, its project check) stays this one's.
+    pub(super) async fn record_dispatch_with(
+        self: &std::sync::Arc<Self>,
+        v: ValidDispatch,
+        auth: DispatchAuth,
+        work: Option<DispatchWorkSnapshot>,
     ) -> Result<DispatchMade, String> {
         let key = v.ledger_key();
         let request = v.to_request();
@@ -791,8 +829,12 @@ impl PersonalAgentEngine {
             None => None,
         };
         let handover = handover.as_ref();
-        // What runs it: this assistant's own, as it is the moment it goes out.
-        let snapshot = self.work_snapshot().await?;
+        // What runs it: this assistant's own, as it is the moment it goes
+        // out — unless a plan step named another assistant's.
+        let snapshot = match work {
+            Some(work) => work,
+            None => self.work_snapshot().await?,
+        };
         let origin_batch_id = match &auth {
             DispatchAuth::Ledgered { batch_id, .. } => Some(*batch_id),
             DispatchAuth::Card { .. } | DispatchAuth::Routine { .. } | DispatchAuth::Op { .. } => {

@@ -463,7 +463,9 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                       {s.result}
                     </p>
                   ) : null}
-                  {(s.state === "failed" || s.state === "canceled") &&
+                  {(s.state === "failed" ||
+                    s.state === "canceled" ||
+                    word === "confirm") &&
                   s.error ? (
                     <p className="ps-5 text-xs break-words text-red-700 dark:text-red-400">
                       {s.error}

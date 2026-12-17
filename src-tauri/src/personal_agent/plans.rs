@@ -44,7 +44,9 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::dispatch::{cut, DispatchAuth, DispatchRequest, MAX_PROMPT_CHARS, MAX_TITLE_CHARS};
+use super::dispatch::{
+    cut, work_fingerprint, DispatchAuth, DispatchRequest, MAX_PROMPT_CHARS, MAX_TITLE_CHARS,
+};
 use crate::db::service::personal_agent_handoff_service::NewSource;
 use super::engine::{enum_str, PersonalAgentEngine};
 use super::messages::{display_name, MessageAuth, ResolvedMessage, Unnamed};
@@ -350,13 +352,16 @@ pub fn check_order(steps: &[(i32, Vec<i32>)]) -> Result<(), String> {
 }
 
 /// The owner's settings send this step to them first: a dispatch they
-/// confirm first, or a message they confirm first.
+/// confirm first, or a message they confirm first. Work another assistant's
+/// configured agent carries out is a cross-assistant execution: the owner
+/// approves it every time, whatever their message preference says.
 pub fn needs_confirm(prefs: &Prefs, s: &NewStep) -> bool {
     match s.target_kind {
         TargetKind::Own => match s.mode.as_deref().and_then(mode_of) {
             Some(m) => prefs.confirms(m),
             None => false,
         },
+        TargetKind::Bot if s.mode.is_some() => true,
         TargetKind::Bot => prefs.messages == AskFirst::Ask,
     }
 }
@@ -649,7 +654,9 @@ fn step_brief(
             on.trim_end()
         ));
     }
-    if s.target_kind == TargetKind::Bot {
+    // A Bot step without a mode is a message the assistant answers; one with
+    // a mode is work its configured agent carries out, and answers nothing.
+    if s.target_kind == TargetKind::Bot && s.mode.is_none() {
         out.push_str(
             "\nWhen you are done, answer this message (bot_message with `reply_to`) with your \
              conclusion — what you found or did, and what the next steps should know: your \
@@ -831,26 +838,95 @@ impl PersonalAgentEngine {
             },
         };
         let mut step = if let Some(b) = to_bot {
-            if a.mode.is_some() || matches!(a.project_id, Some(Some(_))) || a.deliverable.is_some() {
-                return Err(at(
-                    "a step for another assistant takes no mode, project or deliverable: it \
-                     decides how to do it. To do it yourself, give `to: \"self\"`"
-                        .into(),
-                ));
-            }
-            NewStep {
-                seq,
-                title,
-                target_kind: TargetKind::Bot,
-                target_id: b.id,
-                target_name: display_name(&b),
-                mode: None,
-                project_id: None,
-                deliverable: None,
-                prompt,
-                done_when,
-                depends_on,
-                confirmed: true,
+            // A `mode` makes it work another assistant's configured work
+            // agent carries out for this plan; without one it stays a
+            // message step, as it always was. A retry or an update keeps the
+            // mode it had.
+            let mode = a
+                .mode
+                .clone()
+                .or_else(|| base_bot.and_then(|b| b.mode.clone()));
+            if let Some(mode) = mode {
+                let dmode = mode_of(&mode)
+                    .ok_or_else(|| at("`mode` must be task, chat or session".into()))?;
+                let project_id = match a.project_id {
+                    Some(p) => p,
+                    None => base_bot.and_then(|b| b.project_id),
+                };
+                let deliverable = match (&a.deliverable, dmode) {
+                    (_, DispatchMode::Chat | DispatchMode::Session) => None,
+                    (Some(d), _) if d == "change" || d == "report" => Some(d.clone()),
+                    (Some(_), _) => {
+                        return Err(at("`deliverable` must be change or report".into()))
+                    }
+                    (None, _) => base_bot
+                        .and_then(|b| b.deliverable.clone())
+                        .or_else(|| Some("change".into())),
+                };
+                // Checked as the dispatch it becomes, in this plan's name:
+                // its project and its texts. What runs it — the other
+                // assistant's work agent — is taken when it goes out.
+                let req = DispatchRequest {
+                    mode: dmode,
+                    title: title.clone(),
+                    project_id,
+                    report: deliverable.as_deref() == Some("report"),
+                    ..Default::default()
+                };
+                self.validate_dispatch(&req).await.map_err(at)?;
+                // What runs it is bound now: a new hand-off takes the
+                // assistant's work config as it stands, and one that keeps
+                // its assistant keeps what it was approved with — so a
+                // config changed since waits for the owner instead of being
+                // blessed again by the plan's own assistant.
+                let work_snapshot = match base_bot
+                    .filter(|o| o.target_id == b.id)
+                    .and_then(|o| o.work_snapshot.clone())
+                {
+                    Some(bound) => Some(bound),
+                    None => Some(work_fingerprint(
+                        &self.snapshot_of_bot(&b).await.map_err(at)?,
+                    )),
+                };
+                NewStep {
+                    seq,
+                    title,
+                    target_kind: TargetKind::Bot,
+                    target_id: b.id,
+                    target_name: display_name(&b),
+                    mode: Some(mode),
+                    project_id,
+                    deliverable,
+                    prompt,
+                    done_when,
+                    depends_on,
+                    confirmed: true,
+                    work_snapshot,
+                }
+            } else {
+                if matches!(a.project_id, Some(Some(_))) || a.deliverable.is_some() {
+                    return Err(at(
+                        "a message step for another assistant takes no project or \
+                         deliverable: give it `mode` (task, chat or session) to have its work \
+                         agent do it for this plan. To do it yourself, give `to: \"self\"`"
+                            .into(),
+                    ));
+                }
+                NewStep {
+                    seq,
+                    title,
+                    target_kind: TargetKind::Bot,
+                    target_id: b.id,
+                    target_name: display_name(&b),
+                    mode: None,
+                    project_id: None,
+                    deliverable: None,
+                    prompt,
+                    done_when,
+                    depends_on,
+                    confirmed: true,
+                    work_snapshot: None,
+                }
             }
         } else {
             // Its own: what it had, when it stays its own.
@@ -904,6 +980,7 @@ impl PersonalAgentEngine {
                     done_when,
                     depends_on,
                     confirmed: true,
+                    work_snapshot: None,
                 }
             }
         };
@@ -1728,9 +1805,16 @@ impl PersonalAgentEngine {
 
     async fn step_view(&self, s: &step_entity::Model, done: &BTreeSet<i32>) -> StepView {
         let deps = s.deps();
-        let (agent_type, mut face) = (None, Value::Null);
+        let (mut agent_type, mut face) = (None, Value::Null);
         if let Ok(Some(b)) = svc::get_bot_any(&self.db.conn, s.target_id).await {
             face = super::messages::bot_face(&b);
+            // Which agent runs it is known before it goes out when another
+            // assistant's configured work carries the step.
+            if s.target_kind == TargetKind::Bot && s.mode.is_some() {
+                agent_type = super::dispatch::usable_work(&self.db, &b)
+                    .await
+                    .map(|w| w.agent_type);
+            }
         }
         let project_name = match s.project_id {
             Some(id) => crate::db::service::folder_service::get_folder_by_id(&self.db.conn, id)
@@ -2052,23 +2136,23 @@ impl PersonalAgentEngine {
 
     /// What a running step's work came to.
     async fn step_outcome(&self, s: &step_entity::Model) -> Outcome {
+        // A step carried out by another assistant's work is a dispatch like any
+        // other: it settles on the dispatch, whichever assistant it names.
+        if let Some(did) = s.dispatch_id {
+            let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, did).await else {
+                return Outcome::Failed("its work is gone".to_string());
+            };
+            let task = self.task_of(&d).await;
+            let pr = self.pr_facts_of(task.as_ref()).await;
+            let retrying = d.state == DispatchState::Interrupted
+                && matches!(
+                    self.retry_plan(&d).await,
+                    super::retry::RetryPlan::Auto { .. }
+                );
+            return dispatch_outcome(&d, task.as_ref(), pr.as_ref(), retrying);
+        }
         match s.target_kind {
-            TargetKind::Own => {
-                let Some(did) = s.dispatch_id else {
-                    return Outcome::Unsent;
-                };
-                let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, did).await else {
-                    return Outcome::Failed("its work is gone".to_string());
-                };
-                let task = self.task_of(&d).await;
-                let pr = self.pr_facts_of(task.as_ref()).await;
-                let retrying = d.state == DispatchState::Interrupted
-                    && matches!(
-                        self.retry_plan(&d).await,
-                        super::retry::RetryPlan::Auto { .. }
-                    );
-                dispatch_outcome(&d, task.as_ref(), pr.as_ref(), retrying)
-            }
+            TargetKind::Own => Outcome::Unsent,
             TargetKind::Bot => {
                 let Some(mid) = s.message_id else {
                     return Outcome::Unsent;
@@ -2295,23 +2379,92 @@ impl PersonalAgentEngine {
             }
             TargetKind::Bot => match svc::get_bot_any(&self.db.conn, s.target_id).await {
                 Ok(Some(b)) if b.deleted_at.is_none() => {
-                    let m = ResolvedMessage {
-                        to: b.id,
-                        to_name: display_name(&b),
-                        body: format!(
-                            "Step {} of plan \"{}\" for you; what it asks is in the handoff.",
-                            s.seq, p.title
-                        ),
-                        reply_to: None,
-                        wants_reply: true,
-                        thread: p.thread_id,
-                        lineage,
-                        sources: sources.clone(),
-                    };
-                    self.send_resolved(m, MessageAuth::Op { op_id })
-                        .await
-                        .map(|sent| (None, Some(sent.message.id)))
-                        .map_err(|e| format!("its message could not be sent: {e}"))
+                    if s.mode.is_some() {
+                        // Its configured work agent carries the step out for
+                        // this plan: the config comes from it, the dispatch
+                        // stays this assistant's.
+                        let mode = s
+                            .mode
+                            .as_deref()
+                            .and_then(mode_of)
+                            .unwrap_or(DispatchMode::Task);
+                        let req = DispatchRequest {
+                            mode,
+                            title: s.title.clone(),
+                            project_id: s.project_id,
+                            report: s.deliverable.as_deref() == Some("report"),
+                            resolved: Some(sources.clone()),
+                            ..Default::default()
+                        };
+                        match self.snapshot_of_bot(&b).await {
+                            Ok(work) => {
+                                // It goes out on the config it was approved
+                                // with or not at all: one changed since goes
+                                // back to unconfirmed — the owner confirms it
+                                // again on the plan card, never the plan's own
+                                // assistant's word for it.
+                                if s.work_snapshot
+                                    .as_deref()
+                                    .is_some_and(|bound| bound != work_fingerprint(&work))
+                                {
+                                    let _ = psvc::update_step(
+                                        &self.db.conn,
+                                        s.id,
+                                        Some(&[StepState::Running]),
+                                        StepWrite {
+                                            state: Some(StepState::Pending),
+                                            confirmed: Some(false),
+                                            dispatch_id: Some(None),
+                                            error: Some(Some(format!(
+                                                "step {} was approved on {}'s work config, and that \
+                                                 config has changed since: it was not started. \
+                                                 Confirm it again to run it on the new one.",
+                                                s.seq,
+                                                display_name(&b)
+                                            ))),
+                                            started_at: Some(None),
+                                            ended_at: Some(None),
+                                            ..Default::default()
+                                        },
+                                    )
+                                    .await;
+                                    return;
+                                }
+                                match self.validate_dispatch(&req).await {
+                                    Ok(mut v) => {
+                                        v.lineage = lineage;
+                                        self.record_dispatch_with(
+                                            v,
+                                            DispatchAuth::Op { op_id },
+                                            Some(work),
+                                        )
+                                        .await
+                                        .map(|made| (Some(made.dispatch.id), None))
+                                    }
+                                    Err(e) => Err(format!("it could not be handed out: {e}")),
+                                }
+                            }
+                            Err(e) => Err(format!("it could not be handed out: {e}")),
+                        }
+                    } else {
+                        let m = ResolvedMessage {
+                            to: b.id,
+                            to_name: display_name(&b),
+                            body: format!(
+                                "Step {} of plan \"{}\" for you; what it asks is in the handoff.",
+                                s.seq, p.title
+                            ),
+                            reply_to: None,
+                            wants_reply: true,
+                            thread: p.thread_id,
+                            lineage,
+                            sources: sources.clone(),
+                        };
+                        self.send_resolved(m, MessageAuth::Op { op_id })
+                            .await
+                            .map(|sent| (None, Some(sent.message.id)))
+                            .map_err(|e| format!("its message could not be sent: {e}"))
+                    }
                 }
                 Ok(Some(b)) => Err(format!(
                     "it could not be handed out: {} was deleted",
@@ -2932,12 +3085,25 @@ impl PersonalAgentEngine {
         if s.confirmed {
             return Err("this step was confirmed already".into());
         }
+        // Their word is on what runs it as it stands now: a step another
+        // assistant's agent carries out takes that config afresh, so it is
+        // the current one they approved.
+        let mut content = NewStep::of(&s);
+        content.confirmed = true;
+        if s.target_kind == TargetKind::Bot && s.mode.is_some() {
+            if let Ok(Some(b)) = svc::get_bot_any(&self.db.conn, s.target_id).await {
+                if let Ok(work) = self.snapshot_of_bot(&b).await {
+                    content.work_snapshot = Some(work_fingerprint(&work));
+                }
+            }
+        }
         psvc::update_step(
             &self.db.conn,
             s.id,
             Some(&[StepState::Pending, StepState::Stopped]),
             StepWrite {
-                confirmed: Some(true),
+                content: Some(content),
+                error: Some(None),
                 ..Default::default()
             },
         )
@@ -3485,6 +3651,7 @@ mod tests {
             depends_on: "[]".into(),
             state,
             confirmed: true,
+            work_snapshot: None,
             dispatch_id: None,
             message_id: None,
             attempt: 0,
