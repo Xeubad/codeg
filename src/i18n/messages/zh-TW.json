@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "下移",
       "sectionOrderItemLabel": "{name} — 第 {position} 位，共 {total} 位",
       "statusRunningBadge": "執行中",
+      "statusBackgroundRunningBadge": "背景執行中",
       "runningCountBadge": "{count} 個會話進行中",
       "statusCancelledBadge": "已取消",
       "awaitingCountBadge": "{count, plural, other {# 個會話在等你}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "搜尋",
       "dialogTitleWithFolder": "搜尋 — {name}",
+      "currentProject": "目前專案",
+      "allProjects": "所有專案",
+      "projectFilePlaceholder": "跨專案搜尋檔案…",
+      "typeToSearchProjectFiles": "輸入檔名或路徑以跨專案搜尋",
       "tabConversations": "會話",
       "tabFiles": "檔案",
       "placeholder": "搜尋會話...",

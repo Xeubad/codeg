@@ -6781,6 +6781,8 @@ export interface ConnectionInfo {
   id: string
   agent_type: AgentType
   status: ConnectionStatus
+  conversation_id?: number | null
+  background_running?: boolean
 }
 
 // Live connection bound to a conversation, returned by

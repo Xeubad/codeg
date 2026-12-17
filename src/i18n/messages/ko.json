@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "아래로 이동",
       "sectionOrderItemLabel": "{name} — {total}개 중 {position}번째",
       "statusRunningBadge": "실행 중",
+      "statusBackgroundRunningBadge": "백그라운드에서 실행 중",
       "runningCountBadge": "{count}개 세션 실행 중",
       "statusCancelledBadge": "취소됨",
       "awaitingCountBadge": "{count, plural, other {#개 세션이 답변을 기다리는 중}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "검색",
       "dialogTitleWithFolder": "검색 — {name}",
+      "currentProject": "현재 프로젝트",
+      "allProjects": "모든 프로젝트",
+      "projectFilePlaceholder": "프로젝트 전체에서 파일 검색…",
+      "typeToSearchProjectFiles": "파일 이름이나 경로를 입력하여 검색",
       "tabConversations": "대화",
       "tabFiles": "파일",
       "placeholder": "대화 검색...",

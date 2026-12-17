@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "تحريك لأسفل",
       "sectionOrderItemLabel": "{name} — الموضع {position} من {total}",
       "statusRunningBadge": "قيد التشغيل",
+      "statusBackgroundRunningBadge": "قيد التشغيل في الخلفية",
       "runningCountBadge": "{count} جلسة قيد التشغيل",
       "statusCancelledBadge": "ملغى",
       "awaitingCountBadge": "{count, plural, other {# جلسات تنتظرك}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "بحث",
       "dialogTitleWithFolder": "بحث — {name}",
+      "currentProject": "المشروع الحالي",
+      "allProjects": "كل المشاريع",
+      "projectFilePlaceholder": "البحث عن الملفات في كل المشاريع…",
+      "typeToSearchProjectFiles": "اكتب اسم ملف أو مساره للبحث",
       "tabConversations": "المحادثات",
       "tabFiles": "الملفات",
       "placeholder": "البحث في المحادثات...",

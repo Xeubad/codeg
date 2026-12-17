@@ -8,6 +8,7 @@ import { useLocale, useTranslations } from "next-intl"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
@@ -18,6 +19,7 @@ import type {
   DbConversationSummary,
 } from "@/lib/types"
 import { useFileTree, type FlatFileEntry } from "@/hooks/use-file-tree"
+import { useProjectFileSearch } from "@/hooks/use-project-file-search"
 import { rankFileMatches } from "@/lib/file-search-match"
 import { compareAgentType } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -35,10 +37,57 @@ import { cn } from "@/lib/utils"
 import { formatConversationTitle } from "@/lib/conversation-title"
 
 type SearchTab = "conversations" | "files"
+type SearchScope = "current" | "all"
+type SearchFileMatch = FlatFileEntry & { folderId?: number }
 
 interface SearchCommandDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+}
+
+function useConversationSearchMatches(
+  query: string,
+  agent: AgentType | null,
+  conversations: DbConversationSummary[],
+  literal: DbConversationSummary[] | null
+): DbConversationSummary[] {
+  const [pinyin, setPinyin] = useState<typeof import("@/lib/pinyin-match")>()
+  const needsPinyin = !pinyin && /[a-z]/i.test(query.normalize("NFKC"))
+  useEffect(() => {
+    if (!needsPinyin) return
+    let stale = false
+    void import("@/lib/pinyin-match")
+      .then((matcher) => {
+        if (!stale) setPinyin(matcher)
+      })
+      .catch(() => {})
+    return () => {
+      stale = true
+    }
+  }, [needsPinyin])
+
+  return useMemo(() => {
+    if (!literal) return []
+    const normalized = pinyin?.normalizePinyinQuery(query)
+    if (!pinyin || !normalized) return literal
+    const seen = new Set(literal.map((conv) => conv.id))
+    const matches: { conversation: DbConversationSummary; cost: number }[] = []
+    for (const conversation of conversations) {
+      if (
+        seen.has(conversation.id) ||
+        (agent && conversation.agent_type !== agent)
+      )
+        continue
+      const title = formatConversationTitle(conversation.title)
+      const cost = title ? pinyin.pinyinMatchCost(normalized, title) : null
+      if (cost != null) matches.push({ conversation, cost })
+    }
+    matches.sort((a, b) => a.cost - b.cost)
+    return [
+      ...literal,
+      ...matches.slice(0, 100).map((match) => match.conversation),
+    ]
+  }, [agent, conversations, literal, pinyin, query])
 }
 
 export function SearchCommandDialog({
@@ -51,13 +100,24 @@ export function SearchCommandDialog({
     locale === "zh-CN" ? zhCN : locale === "zh-TW" ? zhTW : enUS
   const { activeFolder: folder, activeFolderId } = useActiveFolder()
   const allConversations = useAppWorkspaceStore((s) => s.conversations)
-  const folderId = activeFolderId ?? 0
+  const allFolders = useAppWorkspaceStore((s) => s.allFolders)
+  const [scope, setScope] = useState<SearchScope>("current")
+  const allProjects = scope === "all" || activeFolderId == null
+  const folderId = allProjects ? null : activeFolderId
   const conversations = useMemo(
     () =>
-      activeFolderId == null
-        ? []
-        : allConversations.filter((c) => c.folder_id === activeFolderId),
-    [allConversations, activeFolderId]
+      folderId == null
+        ? allConversations
+        : allConversations.filter((c) => c.folder_id === folderId),
+    [allConversations, folderId]
+  )
+  const fileProjects = useMemo(
+    () => allFolders.filter((project) => project.kind === "regular"),
+    [allFolders]
+  )
+  const projectNames = useMemo(
+    () => new Map(allFolders.map((f) => [f.id, f.alias || f.name])),
+    [allFolders]
   )
   const { openTab } = useTabActions()
   const { openConversations } = useWorkbenchRoute()
@@ -75,70 +135,76 @@ export function SearchCommandDialog({
   }, [])
   const [query, setQuery] = useState("")
   const [agentFilter, setAgentFilter] = useState<AgentType | null>(null)
-  const [results, setResults] = useState<DbConversationSummary[]>([])
-  const [searching, setSearching] = useState(false)
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined)
-
-  const folderPath = folder?.path ?? ""
-
-  // File search via shared hook (lazy-loaded when files tab is active)
-  const {
-    allFiles,
-    loading: filesLoading,
-    reset: resetFileTree,
-  } = useFileTree({
-    folderPath: folderPath || undefined,
-    enabled: open && activeTab === "files",
+  const trimmedQuery = query.trim()
+  const filesEnabled = open && activeTab === "files"
+  const localFiles = useFileTree({
+    folderPath: folder?.path,
+    enabled: filesEnabled && !allProjects,
     query,
   })
-
-  // Compute which agent types exist in current folder
-  const availableAgents = Array.from(
-    new Set(conversations.map((c) => c.agent_type))
-  ).sort(compareAgentType)
-
-  // The backend ranks the whole workspace before capping the response, so a
-  // deeply nested match remains reachable without retaining the full index.
+  const { reset: resetFileTree } = localFiles
+  const projectFiles = useProjectFileSearch(
+    filesEnabled && allProjects,
+    fileProjects,
+    trimmedQuery
+  )
   const filteredFiles = useMemo(
-    () => rankFileMatches(query, allFiles, 100),
-    [allFiles, query]
+    () => rankFileMatches(query, localFiles.allFiles, 100),
+    [query, localFiles.allFiles]
   )
+  const fileMatches: SearchFileMatch[] = allProjects
+    ? projectFiles.matches
+    : filteredFiles
+  const filesLoading = allProjects ? projectFiles.loading : localFiles.loading
 
-  const doSearch = useCallback(
-    async (q: string, agent: AgentType | null) => {
-      if (!q.trim() && !agent) {
-        setResults([])
-        setSearching(false)
-        return
-      }
-      setSearching(true)
-      try {
-        const data = await listAllConversations({
-          folder_ids: folderId > 0 ? [folderId] : null,
-          search: q.trim() || null,
-          agent_type: agent,
-        })
-        setResults(data)
-      } catch {
-        setResults([])
-      } finally {
-        setSearching(false)
-      }
-    },
-    [folderId]
+  const availableAgents = useMemo(
+    () =>
+      Array.from(new Set(conversations.map((c) => c.agent_type))).sort(
+        compareAgentType
+      ),
+    [conversations]
   )
+  const agent =
+    agentFilter && availableAgents.includes(agentFilter) ? agentFilter : null
+  const conversationRequest = useMemo(() => {
+    if (!open || activeTab !== "conversations" || (!trimmedQuery && !agent))
+      return null
+    return { folderId, query: trimmedQuery, agent }
+  }, [open, activeTab, folderId, trimmedQuery, agent])
+  const [literalSnapshot, setLiteralSnapshot] = useState<{
+    request: NonNullable<typeof conversationRequest>
+    matches: DbConversationSummary[]
+  } | null>(null)
+  const literalMatches =
+    literalSnapshot?.request === conversationRequest
+      ? literalSnapshot.matches
+      : null
+  const searching = Boolean(conversationRequest && !literalMatches)
 
-  // Debounced search on query change (conversations tab only)
   useEffect(() => {
-    if (activeTab !== "conversations") return
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => {
-      doSearch(query, agentFilter)
+    if (!conversationRequest) return
+    const { folderId, query, agent } = conversationRequest
+    let stale = false
+    const timer = setTimeout(async () => {
+      const matches = await listAllConversations({
+        folder_ids: folderId == null ? null : [folderId],
+        search: query || null,
+        agent_type: agent,
+      }).catch((): DbConversationSummary[] => [])
+      if (!stale) setLiteralSnapshot({ request: conversationRequest, matches })
     }, 300)
     return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
+      stale = true
+      clearTimeout(timer)
     }
-  }, [query, agentFilter, doSearch, activeTab])
+  }, [conversationRequest])
+
+  const results = useConversationSearchMatches(
+    conversationRequest?.query ?? "",
+    agent,
+    conversations,
+    literalMatches
+  )
 
   // Reset state when dialog closes. Kept in an effect because it also resets
   // the shared file-tree hook (`resetFileTree`), which is not this component's
@@ -148,8 +214,8 @@ export function SearchCommandDialog({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on close alongside the file-tree hook reset
       setQuery("")
       setAgentFilter(null)
-      setResults([])
       setActiveTab("conversations")
+      setScope("current")
       // Like the full re-list this replaced, each opening searches files as
       // they are now, not a native snapshot left over from before it opened.
       resetFileTree(true)
@@ -169,35 +235,48 @@ export function SearchCommandDialog({
   )
 
   const handleSelectFile = useCallback(
-    (entry: FlatFileEntry) => {
+    (entry: SearchFileMatch) => {
+      openConversations()
+      const { folderId } = entry
       if (entry.kind === "dir") {
         revealInFileTree(entry.relativePath)
       } else {
-        // Reveal parent directory in file tree, then open the file
-        const lastSlash = entry.relativePath.lastIndexOf("/")
-        if (lastSlash > 0) {
-          revealInFileTree(entry.relativePath.slice(0, lastSlash))
+        if (folderId != null && folderId !== activeFolderId) {
+          useFolderTabsStore.getState().activateScope(folderId)
+        } else {
+          const lastSlash = entry.relativePath.lastIndexOf("/")
+          if (lastSlash > 0) {
+            revealInFileTree(entry.relativePath.slice(0, lastSlash))
+          }
         }
-        openFilePreview(entry.relativePath)
+        void openFilePreview(entry.relativePath, { folderId })
       }
       onOpenChange(false)
     },
-    [revealInFileTree, openFilePreview, onOpenChange]
+    [
+      activeFolderId,
+      openConversations,
+      revealInFileTree,
+      openFilePreview,
+      onOpenChange,
+    ]
   )
 
   const placeholder =
-    activeTab === "conversations" ? t("placeholder") : t("filePlaceholder")
+    activeTab === "conversations"
+      ? t("placeholder")
+      : t(allProjects ? "projectFilePlaceholder" : "filePlaceholder")
+  const title =
+    folder && !allProjects
+      ? t("dialogTitleWithFolder", { name: folder.alias || folder.name })
+      : t("dialogTitle")
 
   return (
     <CommandDialog
-      title={
-        folder
-          ? t("dialogTitleWithFolder", { name: folder.name })
-          : t("dialogTitle")
-      }
+      title={title}
       open={open}
       onOpenChange={onOpenChange}
-      shouldFilter={activeTab === "conversations"}
+      shouldFilter={false}
       // Not `autoFocus`: an input focused while mounting takes focus before
       // the focus trap starts listening, so the trap never records it and has
       // nothing to pull focus back to when the chat composer behind the dialog
@@ -208,13 +287,39 @@ export function SearchCommandDialog({
         inputRef.current?.focus()
       }}
     >
-      {/* Folder context header */}
       {folder && (
-        <div className="flex items-center gap-2 border-b px-4 py-2.5">
-          <Folder className="w-4 h-4 shrink-0 text-muted-foreground" />
-          <span className="text-sm font-medium truncate">
-            {t("dialogTitleWithFolder", { name: folder.name })}
-          </span>
+        <div className="flex items-center gap-2 border-b px-4 py-2">
+          <Folder className="size-4 shrink-0 text-muted-foreground" />
+          {(["current", "all"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={scope === option}
+              title={option === "current" ? folder.path : undefined}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setScope(option)
+                setAgentFilter(null)
+                inputRef.current?.focus()
+              }}
+              className={cn(
+                "min-w-0 truncate rounded-md px-2 py-1 text-xs",
+                scope === option
+                  ? "bg-secondary text-secondary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {t(option === "current" ? "currentProject" : "allProjects")}
+            </button>
+          ))}
+          {!allProjects && (
+            <span
+              className="ml-auto truncate text-xs text-muted-foreground"
+              title={folder.path}
+            >
+              {folder.alias || folder.name}
+            </span>
+          )}
         </div>
       )}
 
@@ -272,7 +377,7 @@ export function SearchCommandDialog({
             onClick={() => setAgentFilter(null)}
             className={cn(
               "h-6 shrink-0 text-xs px-2 rounded-md transition-colors",
-              agentFilter === null
+              agent === null
                 ? "bg-secondary text-secondary-foreground"
                 : "text-muted-foreground hover:text-foreground"
             )}
@@ -286,7 +391,7 @@ export function SearchCommandDialog({
               onClick={() => setAgentFilter(at)}
               className={cn(
                 "flex shrink-0 items-center gap-1.5 h-6 text-xs px-2 rounded-md transition-colors",
-                agentFilter === at
+                agent === at
                   ? "bg-secondary text-secondary-foreground"
                   : "text-muted-foreground hover:text-foreground"
               )}
@@ -305,7 +410,7 @@ export function SearchCommandDialog({
             <CommandEmpty>
               {searching
                 ? t("searching")
-                : !query.trim() && !agentFilter
+                : !trimmedQuery && !agent
                   ? t("typeToSearch")
                   : t("noResults")}
             </CommandEmpty>
@@ -324,6 +429,11 @@ export function SearchCommandDialog({
                       {formatConversationTitle(conv.title) ||
                         t("untitledConversation")}
                     </span>
+                    {allProjects && projectNames.has(conv.folder_id) && (
+                      <span className="max-w-32 truncate text-xs text-muted-foreground">
+                        {projectNames.get(conv.folder_id)}
+                      </span>
+                    )}
                     <span className="text-xs text-muted-foreground shrink-0">
                       {getAgentLabel(conv.agent_type)}
                     </span>
@@ -346,29 +456,45 @@ export function SearchCommandDialog({
             <CommandEmpty>
               {filesLoading
                 ? t("searching")
-                : !query.trim()
-                  ? t("typeToSearchFiles")
+                : !trimmedQuery
+                  ? t(
+                      allProjects
+                        ? "typeToSearchProjectFiles"
+                        : "typeToSearchFiles"
+                    )
                   : t("noResults")}
             </CommandEmpty>
-            {filteredFiles.length > 0 && (
+            {fileMatches.length > 0 && (
               <CommandGroup>
-                {filteredFiles.map((entry) => (
-                  <CommandItem
-                    key={entry.relativePath}
-                    value={entry.relativePath}
-                    onSelect={() => handleSelectFile(entry)}
-                  >
-                    {entry.kind === "dir" ? (
-                      <Folder className="w-4 h-4 shrink-0 text-blue-500" />
-                    ) : (
-                      <File className="w-4 h-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="flex-1 truncate">{entry.name}</span>
-                    <span className="text-xs text-muted-foreground shrink-0 truncate max-w-48">
-                      {entry.relativePath}
-                    </span>
-                  </CommandItem>
-                ))}
+                {fileMatches.map((entry) => {
+                  const { folderId, relativePath } = entry
+                  const key =
+                    folderId == null
+                      ? relativePath
+                      : `${folderId}:${relativePath}`
+                  return (
+                    <CommandItem
+                      key={key}
+                      value={key}
+                      onSelect={() => handleSelectFile(entry)}
+                    >
+                      {entry.kind === "dir" ? (
+                        <Folder className="w-4 h-4 shrink-0 text-blue-500" />
+                      ) : (
+                        <File className="w-4 h-4 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="flex-1 truncate">{entry.name}</span>
+                      {folderId != null && (
+                        <span className="max-w-32 truncate text-xs text-muted-foreground">
+                          {projectNames.get(folderId)}
+                        </span>
+                      )}
+                      <span className="text-xs text-muted-foreground shrink-0 truncate max-w-48">
+                        {relativePath}
+                      </span>
+                    </CommandItem>
+                  )
+                })}
               </CommandGroup>
             )}
           </>

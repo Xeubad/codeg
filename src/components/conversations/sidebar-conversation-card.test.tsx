@@ -373,6 +373,40 @@ describe("SidebarConversationCard command-line badge", () => {
 })
 
 describe("SidebarConversationCard running badge", () => {
+  it("shows live background work after the conversation is ready for review", () => {
+    const card = (
+      backgroundRunning: boolean,
+      awaiting?: BlockingPromptKind
+    ) => (
+      <SidebarConversationCard
+        conversation={{ ...conv(1), status: "pending_review" }}
+        isSelected={false}
+        backgroundRunning={backgroundRunning}
+        awaiting={awaiting}
+        onSelect={onSelect}
+        onRename={onRename}
+        onDelete={onDelete}
+        onStatusChange={onStatusChange}
+      />
+    )
+    const { rerender } = renderWithIntl(card(true))
+    expect(screen.getByTitle("Running in background")).toBeInTheDocument()
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {card(true, "permission")}
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByTitle("Running in background")).not.toBeInTheDocument()
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {card(false)}
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByTitle("Running in background")).not.toBeInTheDocument()
+  })
+
   it("turns a span around its icon, never the icon itself", () => {
     // An SVG element's turn animates on the main thread and lays the page out
     // every frame, for as long as the conversation runs.

@@ -261,6 +261,7 @@ interface SidebarConversationCardProps {
    * would put a store listener on every visible row.
    */
   awaiting?: BlockingPromptKind | null
+  backgroundRunning?: boolean
 }
 
 export const SidebarConversationCard = memo(function SidebarConversationCard({
@@ -284,6 +285,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   expanded = false,
   onToggleExpand,
   awaiting = null,
+  backgroundRunning = false,
 }: SidebarConversationCardProps) {
   const t = useTranslations("Folder.conversationCard")
   const ime = useImeGuard()
@@ -408,8 +410,16 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   // "running" is true but useless there, while "waiting for you" is the one
   // thing the user has to act on. Everything else keeps its old precedence.
   const isAwaiting = awaiting != null
-  const isRunning = status === "in_progress" && !isAwaiting
   const isCancelled = status === "cancelled" && !isAwaiting
+  const isRunning =
+    !isAwaiting &&
+    !isCancelled &&
+    (status === "in_progress" || backgroundRunning)
+  const runningLabel = tSidebar(
+    status !== "in_progress" && backgroundRunning
+      ? "statusBackgroundRunningBadge"
+      : "statusRunningBadge"
+  )
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
 
@@ -699,7 +709,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       ) : isRunning ? (
                         <span
                           className="relative inline-flex shrink-0 items-center justify-center"
-                          title={tSidebar("statusRunningBadge")}
+                          title={runningLabel}
                         >
                           {/* The turn is on a span, not the icon: an SVG
                               element's transform animates on the main thread,
@@ -711,9 +721,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           >
                             <Loader2 className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
                           </span>
-                          <span className="sr-only">
-                            {tSidebar("statusRunningBadge")}
-                          </span>
+                          <span className="sr-only">{runningLabel}</span>
                         </span>
                       ) : isCancelled ? (
                         <span

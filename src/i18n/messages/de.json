@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "Nach unten",
       "sectionOrderItemLabel": "{name} — Position {position} von {total}",
       "statusRunningBadge": "Läuft",
+      "statusBackgroundRunningBadge": "Läuft im Hintergrund",
       "runningCountBadge": "{count, plural, one {# laufende Sitzung} other {# laufende Sitzungen}}",
       "statusCancelledBadge": "Abgebrochen",
       "awaitingCountBadge": "{count, plural, one {# Sitzung wartet auf dich} other {# Sitzungen warten auf dich}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "Suchen",
       "dialogTitleWithFolder": "Suchen — {name}",
+      "currentProject": "Aktuelles Projekt",
+      "allProjects": "Alle Projekte",
+      "projectFilePlaceholder": "Projektübergreifend nach Dateien suchen…",
+      "typeToSearchProjectFiles": "Dateiname oder Pfad für die Suche eingeben",
       "tabConversations": "Konversationen",
       "tabFiles": "Dateien",
       "placeholder": "Konversationen suchen...",

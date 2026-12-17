@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "下へ移動",
       "sectionOrderItemLabel": "{name} — {total} 件中 {position} 番目",
       "statusRunningBadge": "実行中",
+      "statusBackgroundRunningBadge": "バックグラウンドで実行中",
       "runningCountBadge": "{count} 件の会話が実行中",
       "statusCancelledBadge": "キャンセル済み",
       "awaitingCountBadge": "{count, plural, other {# 件があなたの対応待ち}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "検索",
       "dialogTitleWithFolder": "検索 — {name}",
+      "currentProject": "現在のプロジェクト",
+      "allProjects": "すべてのプロジェクト",
+      "projectFilePlaceholder": "プロジェクトを横断してファイルを検索…",
+      "typeToSearchProjectFiles": "ファイル名またはパスを入力して検索",
       "tabConversations": "会話",
       "tabFiles": "ファイル",
       "placeholder": "会話を検索...",
