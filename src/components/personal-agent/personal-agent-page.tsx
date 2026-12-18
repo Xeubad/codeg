@@ -115,6 +115,7 @@ import {
 import { PersonalAgentComposer } from "./composer"
 import { usePersonalAgentAttachment } from "./live-turn"
 import { ActivityReturnBar } from "./activity-return-bar"
+import { CompactionPause } from "./compaction-pause"
 import { MessageList } from "./message-list"
 import { replyState } from "./message-items"
 import { BotPage } from "./settings/bot-page"
@@ -676,6 +677,11 @@ export function PersonalAgentPage() {
                 ) : null}
               </div>
             ) : null}
+            {/* Compaction stopped for this session: said here, where the
+                conversation is read, not only in the stats. */}
+            <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col px-4 pt-2 empty:hidden">
+              <CompactionPause status={snapshot.status} readOnly={readOnly} />
+            </div>
             {/* Come from the activity's drawer to a row's card: the way
                 back (7.6). */}
             <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col px-4 pt-2 empty:hidden">

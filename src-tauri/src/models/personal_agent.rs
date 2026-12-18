@@ -21,10 +21,10 @@ use crate::db::entities::personal_agent_item::{ItemKind, ItemStatus, WaitsFor};
 use crate::db::entities::personal_agent_segment::SegmentReason;
 use crate::db::entities::personal_agent_timeline::{OwnerStatus, TimelineKind};
 
-/// The default auto-compaction threshold. Unlike the kanban's (off by
-/// default), the personal agent's session is in use all the time, so without
-/// compaction it fills up for certain.
-pub const DEFAULT_AUTO_COMPACT_PERCENT: i32 = 50;
+/// The default auto-compaction threshold: off, as the kanban's. Compaction
+/// is only automatic while a fresh live reading of the current connection
+/// says so; a threshold saved explicitly (an old row's 50) still counts.
+pub const DEFAULT_AUTO_COMPACT_PERCENT: i32 = 0;
 /// The default size budget of a handoff card, in characters.
 pub const DEFAULT_HANDOFF_BUDGET_CHARS: u32 = 32_000;
 /// The default number of dispatched conversations running at once.
@@ -390,6 +390,8 @@ pub struct SegmentInfo {
     pub compactions_manual: i32,
     pub compactions_agent: i32,
     pub auto_compact_paused: bool,
+    /// Why it is paused, when it is: `failures` or `ineffective`.
+    pub paused_reason: Option<String>,
 }
 
 /// The owner's "is this right?" on a message of an ordinary conversation
@@ -653,6 +655,12 @@ pub struct UsageReading {
     pub size: Option<u64>,
     /// `live` (the connection's own report) or `transcript`.
     pub source: &'static str,
+    /// For a `live` reading: the usage-sample stream it came from and its
+    /// position in it. Two frames may carry identical numbers, so the seq —
+    /// not the values — tells a newer sample from the one a compaction
+    /// settled on. `None` on a transcript reading, which has no frame.
+    pub epoch: Option<u64>,
+    pub seq: Option<u64>,
 }
 
 /// What the last pre-delivery check decided, for the status panel. Skips are

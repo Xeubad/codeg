@@ -157,6 +157,7 @@ import {
 import { useRemoteWorkspaceConnections } from "@/hooks/use-remote-workspace-connections"
 import { useSubsessionSync } from "@/hooks/use-subsession-sync"
 import { useConversationAttentionIndex } from "@/hooks/use-conversation-attention"
+import { useBackgroundConversations } from "@/hooks/use-background-conversations"
 import { SidebarSectionHeader } from "./sidebar-section-header"
 import {
   AssistantsSectionActions,
@@ -1007,6 +1008,8 @@ const FolderHeader = memo(function FolderHeader({
   )
 })
 
+type FolderDropTarget = SidebarEntry & { edge: "before" | "after" }
+
 export interface SidebarConversationListHandle {
   scrollToActive: () => void
   /**
@@ -1106,6 +1109,7 @@ export function SidebarConversationList({
   // ONE subscription for the whole list: each card is then handed a plain value
   // and a re-render touches only the rows whose mark actually changed.
   const attention = useConversationAttentionIndex()
+  const backgroundConversations = useBackgroundConversations()
 
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
@@ -1334,17 +1338,9 @@ export function SidebarConversationList({
     y: number
   } | null>(null)
   const dragGhostRef = useRef<HTMLDivElement | null>(null)
-  // Where a folder drop would land: a line above (`before`) or below (`after`)
-  // one real folder row. The list itself is never rearranged mid-drag — the
-  // order changes once, on release — so this is the only moving part.
-  const [dropTarget, setDropTarget] = useState<{
-    folderId: number
-    edge: "before" | "after"
-  } | null>(null)
-  const dropTargetRef = useRef<{
-    folderId: number
-    edge: "before" | "after"
-  } | null>(null)
+  // The visible row and edge that the drop will use on release.
+  const [dropTarget, setDropTarget] = useState<FolderDropTarget | null>(null)
+  const dropTargetRef = useRef<FolderDropTarget | null>(null)
   const pendingLayoutRef = useRef<SidebarLayout | null>(null)
 
   // Floating sticky folder header. `stickyFolderId` is the ONLY new render
@@ -1549,6 +1545,7 @@ export function SidebarConversationList({
   // the ScrollArea `onViewportRef` bridge once OS has initialized). We keep both
   // a ref (for the Virtualizer `scrollRef` prop) and a state flag so the
   // Virtualizer only mounts after the viewport exists.
+  const sidebarRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLElement | null>(null)
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
   const handleViewportRef = useCallback((element: HTMLElement | null) => {
@@ -1903,21 +1900,20 @@ export function SidebarConversationList({
     ]
   )
 
-  // While a FOLDER is being dragged the list keeps its structure — sections,
-  // group headings, folder rows — and drops everything a folder CONTAINS:
-  // conversation cards, sub-session rows and their empty hints. The insertion
-  // line only ever points at a folder row, so contents are noise that competes
-  // with it (and they are not drop targets either).
+  // Remove the lifted folder from the virtual list so the rows beneath it
+  // close the gap immediately. Its root and worktree headers move with it.
   const listRows = useMemo(() => {
     if (dragging?.kind !== "folder") return rows
-    return rows.filter(
-      (row) =>
-        row.kind === "section" ||
-        row.kind === "folder" ||
-        row.kind === "root-group" ||
-        row.kind === "folder-group"
-    )
-  }, [rows, dragging])
+    const worktrees = containerChildren.get(dragging.id)
+    return rows.filter((row) => {
+      if (row.kind === "folder" || row.kind === "root-group") {
+        return (
+          row.folderId !== dragging.id && !worktrees?.includes(row.folderId)
+        )
+      }
+      return row.kind === "section" || row.kind === "folder-group"
+    })
+  }, [rows, dragging, containerChildren])
 
   // Containers whose "root" row is in the list: while tabs follow the folder,
   // that row — not the container above it — wears the container's selected
@@ -1942,7 +1938,7 @@ export function SidebarConversationList({
   // slot array and what the user sees can never disagree, because they are the
   // same array.
   const dragSlots = useMemo<DragSlot[]>(
-    () => (dragging ? buildDragSlots(layout, dragging) : []),
+    () => (dragging?.kind === "group" ? buildDragSlots(layout, dragging) : []),
     [dragging, layout]
   )
 
@@ -2778,9 +2774,7 @@ export function SidebarConversationList({
   }, [persistLayout])
 
   // ── Custom folder-drag gesture ────────────────────────────────────────────
-  // Height of one folder header row (Tailwind `h-[2rem]`); the drag surface
-  // collapses every folder to just its header so the target slot is a simple
-  // `floor(pointerY / FOLDER_ROW_HEIGHT)`.
+  // Height of one header row on the collapsed group drag surface (h-[2rem]).
   //
   // Read off the zoom level rather than pinned at 32: the row is 2 *rem*, so it
   // is 48px at 150%, and a fixed 32 would map the pointer to a slot a third too
@@ -2827,75 +2821,54 @@ export function SidebarConversationList({
     })
   }, [])
 
-  // Reorder the grabbed folder to the slot under the pointer (optimistically,
-  // via the same `dragOrder` machinery the persisted reorder uses). Targeting is
-  // intentionally gated on the collapsed drag surface existing: until it mounts,
-  // the only available geometry is the *expanded* virtualized list, whose
-  // scrollTop/row mix would map the pointer to a bogus far index (and clamp it
-  // to the last folder). Skipping until the surface is up means a too-quick
-  // release simply leaves the order untouched.
-  /**
-   * Where a folder drop would land, measured off the REAL list.
-   *
-   * A folder drag leaves the list exactly as it is (sections, chats, recents
-   * and all) and only paints an insertion line, so the geometry has to come
-   * from the rows that are actually mounted: their real heights, the gaps
-   * between sections and the current scroll position.
-   */
+  // Hit-test the visible rows after the lifted folder has left the list.
   const measureFolderDropTarget = useCallback(
-    (clientX: number, clientY: number) => {
+    (
+      clientX: number,
+      clientY: number,
+      draggedId: number
+    ): {
+      outside: boolean
+      target: FolderDropTarget | null
+    } => {
       const viewport = viewportRef.current
-      if (!viewport) return { outside: true, target: null }
+      const sidebar = sidebarRef.current
+      if (!viewport || !sidebar) return { outside: true, target: null }
       const rect = viewport.getBoundingClientRect()
-      // The gesture owns ONE column of folder rows. Leaving it — sideways into
-      // the chat pane, above the section, or past the last folder — means
-      // "drop nothing": the release cancels instead of committing.
-      const outside =
+      if (
         clientX < rect.left - DRAG_OUTSIDE_SLOP ||
         clientX > rect.right + DRAG_OUTSIDE_SLOP ||
-        clientY < rect.top - DRAG_OUTSIDE_SLOP ||
-        clientY > rect.bottom + DRAG_OUTSIDE_SLOP
-      if (outside) return { outside: true, target: null }
+        clientY < rect.top ||
+        clientY >= rect.bottom
+      ) {
+        return { outside: true, target: null }
+      }
 
-      // The rows live under the sidebar root, not necessarily under the
-      // scrolling viewport element (the scroll bridge hands back an outer
-      // node), so query the root and dedupe: the sticky overlay can hold a
-      // second copy of a row, and the overlay paints over the in-list one.
-      const root = document.querySelector("[data-sidebar-conversation-list]")
-      if (!root) return { outside: false, target: null }
-      const rows: { id: number; mid: number }[] = []
-      const seen = new Set<number>()
-      root
-        .querySelectorAll<HTMLElement>("[data-folder-id]")
-        .forEach((element) => {
-          // A suppressed in-list copy (the one the sticky overlay replaces) is
-          // still mounted for a moment; it is not a drop row.
-          if (element.closest("[inert]")) return
-          const id = Number(element.dataset.folderId)
-          if (!Number.isFinite(id) || seen.has(id)) return
-          const box = element.getBoundingClientRect()
-          if (box.height === 0) return
-          seen.add(id)
-          rows.push({ id, mid: box.top + box.height / 2 })
-        })
-      if (rows.length === 0) return { outside: false, target: null }
-      rows.sort((a, b) => a.mid - b.mid)
-      // First row whose midpoint is below the pointer → insert above it. Past
-      // the last midpoint → insert below that row.
-      const firstBelow = rows.find((row) => clientY < row.mid)
-      if (firstBelow) {
+      const rows = sidebar.querySelectorAll<HTMLElement>(
+        "[data-folder-drop-id], [data-group-drop-id]"
+      )
+      for (const row of rows) {
+        const box = row.getBoundingClientRect()
+        if (clientY < box.top || clientY >= box.bottom) continue
+        const { groupDropId, folderDropId } = row.dataset
+        if (groupDropId !== undefined) {
+          return {
+            outside: false,
+            target: { kind: "group", id: Number(groupDropId), edge: "after" },
+          }
+        }
+        const id = Number(folderDropId)
+        if (id === draggedId) break
         return {
           outside: false,
-          target: { folderId: firstBelow.id, edge: "before" as const },
+          target: {
+            kind: "folder",
+            id,
+            edge: clientY < box.top + box.height / 2 ? "before" : "after",
+          },
         }
       }
-      return {
-        outside: false,
-        target: {
-          folderId: rows[rows.length - 1].id,
-          edge: "after" as const,
-        },
-      }
+      return { outside: false, target: null }
     },
     [DRAG_OUTSIDE_SLOP]
   )
@@ -2949,7 +2922,7 @@ export function SidebarConversationList({
         updateGroupDragTarget(clientY)
         return
       }
-      const measured = measureFolderDropTarget(clientX, clientY)
+      const measured = measureFolderDropTarget(clientX, clientY, state.entry.id)
       if (measured.outside !== state.outside) {
         state.outside = measured.outside
         markSidebarDragGhostCancelled(dragGhostRef.current, measured.outside)
@@ -2957,7 +2930,8 @@ export function SidebarConversationList({
       const next = measured.outside ? null : measured.target
       const previous = dropTargetRef.current
       if (
-        previous?.folderId === next?.folderId &&
+        previous?.kind === next?.kind &&
+        previous?.id === next?.id &&
         previous?.edge === next?.edge
       ) {
         return
@@ -3021,6 +2995,7 @@ export function SidebarConversationList({
     const state = dragPointerRef.current
     if (!state || state.armed) return
     state.armed = true
+    pendingLayoutRef.current = null
     setDragging(state.entry)
     // Seed the optimistic layout from the current one so the drag surface has
     // something to render before the first target update lands.
@@ -3055,51 +3030,32 @@ export function SidebarConversationList({
       return
     }
     if (state.outside || !target) {
-      // Released past the column (or where no folder row was in reach): the
-      // order is untouched.
+      // Releasing without a valid target leaves the folder order untouched.
       suppressNextClick()
       setDragging(null)
+      if (state.entry.kind === "folder") setDragLayout(null)
       return
     }
     if (state.entry.kind === "folder") {
-      // Rebuilt from the AUTHORITATIVE layout: a folder can be closed between
-      // the last pointermove and the release (another window doing it), and the
-      // row the line was pointing at may be that folder. Falling back to "after
-      // the last remaining folder" keeps the user's move instead of silently
-      // dropping it — the same reason the persist step reconciles.
-      const slots = buildDragSlots(storeLayoutRef.current, state.entry)
-      let slot = slots.find(
-        (candidate) =>
-          candidate.render.kind === "folder" &&
-          candidate.render.id === target.folderId
-      )
-      let edge = target.edge
-      if (!slot) {
-        const lastFolder = [...slots]
-          .reverse()
-          .find((candidate) => candidate.render.kind === "folder")
-        slot = lastFolder
-        edge = "after"
+      const layout = storeLayoutRef.current
+      const at = locateEntry(layout, state.entry)
+      const anchor = locateEntry(layout, target)
+      // A vanished row cannot receive the drop promised by the insertion line.
+      if (at && anchor) {
+        const groupId = target.kind === "group" ? target.id : anchor.groupId
+        let index = target.kind === "group" ? 0 : anchor.index
+        if (target.kind === "folder" && target.edge === "after") index += 1
+        // applyLayoutMove expects an index after the dragged entry is removed.
+        if (at.groupId === groupId && at.index < index) index -= 1
+        if (at.groupId !== groupId || at.index !== index) {
+          pendingLayoutRef.current = applyLayoutMove(
+            layout,
+            state.entry,
+            groupId,
+            index
+          )
+        }
       }
-      if (!slot) {
-        suppressNextClick()
-        setDragging(null)
-        return
-      }
-      // `applyLayoutMove` removes the entry first and inserts second, so the
-      // index it wants is in the POST-removal array: when the dragged row sat
-      // before the target, every index after it shifted down by one.
-      const at = locateEntry(storeLayoutRef.current, state.entry)
-      let index = edge === "after" ? slot.target.index + 1 : slot.target.index
-      if (at && at.groupId === slot.target.groupId && at.index < index) {
-        index -= 1
-      }
-      pendingLayoutRef.current = applyLayoutMove(
-        storeLayoutRef.current,
-        state.entry,
-        slot.target.groupId,
-        index
-      )
     }
     // An armed gesture owns the release: commit what the insertion line
     // promised (nothing, if it never appeared) and swallow the trailing click
@@ -3143,9 +3099,16 @@ export function SidebarConversationList({
     (event: PointerEvent) => {
       const state = dragPointerRef.current
       if (state && event.pointerId !== state.pointerId) return
+      if (
+        state?.armed &&
+        state.entry.kind === "folder" &&
+        (event.clientX !== state.lastX || event.clientY !== state.lastY)
+      ) {
+        updateDragTarget(event.clientX, event.clientY)
+      }
       finishDrag()
     },
-    [finishDrag]
+    [finishDrag, updateDragTarget]
   )
 
   // Pointer cancellation (touch interruption, browser takeover) aborts the drag
@@ -3549,6 +3512,25 @@ export function SidebarConversationList({
     )
   }
 
+  const renderFolderDropLine = (kind: SidebarEntry["kind"], id: number) => {
+    if (dropTarget?.kind !== kind || dropTarget.id !== id) return null
+    return (
+      <span
+        aria-hidden
+        data-folder-drop-edge={dropTarget.edge}
+        className={cn(
+          "pointer-events-none absolute inset-x-1 z-20 h-[2px] rounded-full bg-sidebar-primary",
+          dropTarget.edge === "before" ? "top-0" : "-bottom-px"
+        )}
+        style={
+          kind === "group"
+            ? { insetInlineStart: `calc(0.25rem + ${CONV_RAIL_DEPTH_STEP})` }
+            : undefined
+        }
+      />
+    )
+  }
+
   const renderRow = (row: SidebarRow) => {
     if (row.kind === "assistants") {
       return <SidebarAssistants dialogs={rosterDialogs.api} />
@@ -3636,25 +3618,30 @@ export function SidebarConversationList({
       const group = folderGroups.find((g) => g.id === row.groupId)
       if (!group) return null
       return (
-        <SidebarFolderGroupHeader
-          groupId={row.groupId}
-          name={group.name}
-          runningCount={groupRunningCount(row.groupId)}
-          awaitingCount={groupAwaitingCount(row.groupId)}
-          expanded={row.expanded}
-          onToggle={toggleFolderGroup}
-          onRename={handleRenameGroup}
-          onChangeColor={handleChangeGroupColor}
-          onDelete={handleDeleteGroup}
-          // The Folders heading's "add a folder" pair, filing the new folder
-          // into this group. Both callbacks are stable, so the memo holds.
-          onOpenFolder={handleOpenFolderInGroup}
-          onCloneRepository={handleCloneIntoGroup}
-          themeColor={normalizeFolderThemeColor(group.color)}
-          appThemeColor={appThemeColor}
-          isDragging={dragging?.kind === "group" && dragging.id === row.groupId}
-          onGripPointerDown={beginGroupDrag}
-        />
+        <div className="relative" data-group-drop-id={row.groupId}>
+          {renderFolderDropLine("group", row.groupId)}
+          <SidebarFolderGroupHeader
+            groupId={row.groupId}
+            name={group.name}
+            runningCount={groupRunningCount(row.groupId)}
+            awaitingCount={groupAwaitingCount(row.groupId)}
+            expanded={row.expanded}
+            onToggle={toggleFolderGroup}
+            onRename={handleRenameGroup}
+            onChangeColor={handleChangeGroupColor}
+            onDelete={handleDeleteGroup}
+            // The Folders heading's "add a folder" pair, filing the new folder
+            // into this group. Both callbacks are stable, so the memo holds.
+            onOpenFolder={handleOpenFolderInGroup}
+            onCloneRepository={handleCloneIntoGroup}
+            themeColor={normalizeFolderThemeColor(group.color)}
+            appThemeColor={appThemeColor}
+            isDragging={
+              dragging?.kind === "group" && dragging.id === row.groupId
+            }
+            onGripPointerDown={beginGroupDrag}
+          />
+        </div>
       )
     }
     if (row.kind === "group-empty") {
@@ -3672,43 +3659,17 @@ export function SidebarConversationList({
       )
     }
     if (row.kind === "folder") {
-      // The dragged row leaves the list entirely: the insertion line says where
-      // it will land and the chip at the pointer says what is moving, so the row
-      // itself adds nothing. Its HEIGHT stays, though — collapsing the row would
-      // move every folder below it on each pointermove, and the target computed
-      // from their rects would jitter between two neighbours.
-      if (dragging?.kind === "folder" && dragging.id === row.folderId) {
-        return (
-          // An empty box, deliberately: the row is gone, the chip says what is
-          // moving and the line says where it lands.
-          <div className="h-[2rem]" aria-hidden />
-        )
-      }
-      // The insertion line. It is the whole feedback a folder drag gets beyond
-      // the pointer chip: the list keeps its normal order until the release, so
-      // this line is what says where the row will land.
-      const dropEdge =
-        dropTarget && dropTarget.folderId === row.folderId
-          ? dropTarget.edge
-          : null
+      // Worktree children follow their parent and have no independent slot.
+      const reorderable = !(showWorktrees && childToParent.has(row.folderId))
       return (
-        <div className="relative">
-          {dropEdge && (
-            <span
-              aria-hidden
-              className={cn(
-                "pointer-events-none absolute inset-x-1 z-20 h-[2px] rounded-full bg-sidebar-primary",
-                dropEdge === "before" ? "top-0" : "-bottom-px"
-              )}
-            />
-          )}
+        <div
+          className="relative"
+          data-folder-drop-id={reorderable ? row.folderId : undefined}
+        >
+          {renderFolderDropLine("folder", row.folderId)}
           {folderHeaderElement(row.folderId, {
-            dragging:
-              dragging?.kind === "folder" && dragging.id === row.folderId,
-            // Worktree child headers follow their parent and never reorder on
-            // their own, so they are not drag initiators (no grip). Only
-            // reorderable top-level repos keep the grip.
-            grip: !(showWorktrees && childToParent.has(row.folderId)),
+            dragging: false,
+            grip: reorderable,
             // While this folder's sticky overlay is showing, the overlay is the
             // accessible control; make the (occluded) in-list copy inert so it is
             // not a duplicate tab stop / announcement.
@@ -3991,6 +3952,7 @@ export function SidebarConversationList({
         expanded={conversationExpanded.has(conv.id)}
         onToggleExpand={toggleConversation}
         awaiting={attention?.get(conv.id) ?? null}
+        backgroundRunning={backgroundConversations.has(conv.id)}
       />
     )
   }
@@ -4034,6 +3996,7 @@ export function SidebarConversationList({
   return (
     <div
       className="relative flex flex-col flex-1 min-h-0"
+      ref={sidebarRef}
       data-sidebar-conversation-list=""
     >
       {/* Follows the pointer the moment a reorder arms — the surface below has
@@ -4101,8 +4064,7 @@ export function SidebarConversationList({
                   //
                   // A FOLDER drag deliberately does NOT use this surface: it
                   // keeps the real list on screen (sections, chats and recents
-                  // included) and only paints an insertion line between folder
-                  // rows — see `measureFolderDropTarget`.
+                  // included) and marks the hovered folder or group boundary.
                   <div ref={dragSurfaceRef} className="flex flex-col">
                     {dragSlots.map((slot, index) => {
                       if (slot.render.kind === "group") {

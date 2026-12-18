@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "下移",
       "sectionOrderItemLabel": "{name} — 第 {position} 位，共 {total} 位",
       "statusRunningBadge": "執行中",
+      "statusBackgroundRunningBadge": "背景執行中",
       "runningCountBadge": "{count} 個會話進行中",
       "statusCancelledBadge": "已取消",
       "awaitingCountBadge": "{count, plural, other {# 個會話在等你}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "搜尋",
       "dialogTitleWithFolder": "搜尋 — {name}",
+      "currentProject": "目前專案",
+      "allProjects": "所有專案",
+      "projectFilePlaceholder": "跨專案搜尋檔案…",
+      "typeToSearchProjectFiles": "輸入檔名或路徑以跨專案搜尋",
       "tabConversations": "會話",
       "tabFiles": "檔案",
       "placeholder": "搜尋會話...",
@@ -10516,6 +10521,17 @@
       },
       "paused": "本段已暫停自動壓縮",
       "resume": "恢復",
+      "pauseReason": {
+        "failures": "連續兩次壓縮失敗，codeg 因此暫停了本段的自動壓縮。",
+        "ineffective": "連續兩次壓縮都沒騰出多少上下文，codeg 因此暫停了本段的自動壓縮。"
+      },
+      "resumeReadOnly": "請在執行這個助手的 codeg 程序裡恢復。",
+      "compactionAfter": {
+        "ok": "壓縮後的讀數還沒回填",
+        "running": "壓縮後的讀數還沒回填",
+        "failed": "沒有壓縮後的讀數",
+        "canceled": "沒有壓縮後的讀數"
+      },
       "queued": "等待中",
       "queuedValue": "{messages} 則訊息 · {events} 則進展",
       "dispatchSlots": "派出的會話",
@@ -10607,7 +10623,7 @@
       "agentOptions": "模型和設定",
       "switchNote": "換成另一個 agent 後，下一則訊息會新起一個會話。不會續接舊會話，codeg 會把時間軸交接給新會話。",
       "autoCompact": "自動壓縮閾值",
-      "autoCompactHint": "上下文佔用達到這個比例時，codeg 會在下一則訊息前先送出壓縮指令。0 表示關閉。應低於 agent 自己的自動壓縮觸發點。",
+      "autoCompactHint": "預設 0。0 只關閉 codeg 在下一則訊息前的自動壓縮；手動壓縮和 agent 自己的壓縮仍然有效。設定後，上下文佔用達到這個比例時，codeg 會在下一則訊息前先送出壓縮指令。應低於 agent 自己的自動壓縮觸發點。",
       "compactCommand": "壓縮指令",
       "compactCommandHint": "照原樣送出；留空時自動選用 agent 自己的指令（/compact、/compress…）。切換到別的 agent 時清空。",
       "compactionNote": "壓縮後仍是同一個會話：下一則訊息會附上狀態卡，帶上人設、規則和在途事項。連續兩次壓縮都沒有效果時，本段會暫停自動壓縮。",

@@ -896,7 +896,17 @@ async fn a_compaction_the_agent_reports_failed_counts_as_failed_and_two_pause() 
     let seg = svc::get_segment(&engine.db.conn, seg).await.unwrap().unwrap();
     assert_eq!(seg.compactions_auto, 0);
     assert!(seg.auto_compact_paused);
-    assert!(!SegmentState::parse(&seg.state).needs_state_card);
+    let state = SegmentState::parse(&seg.state);
+    assert!(!state.needs_state_card);
+    // The pause says why, and the attempt that caused it starts a cooldown.
+    assert_eq!(state.paused_reason.as_deref(), Some("failures"));
+    assert!(
+        state.auto_compact_cooldown_until.is_some(),
+        "{state:?}"
+    );
+    let snapshot = engine.snapshot().await;
+    let info = snapshot.status.segment.expect("the status names the segment");
+    assert_eq!(info.paused_reason.as_deref(), Some("failures"));
 }
 
 #[tokio::test]
@@ -4253,7 +4263,7 @@ async fn the_owners_language_lives_on_the_primarys_row_only() {
     );
     let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
     assert_eq!(v["prefs"]["tone"], "short");
-    assert_eq!(v["auto_compact_percent"], 50);
+    assert_eq!(v["auto_compact_percent"], 0);
     let v: serde_json::Value = serde_json::from_str(&crate::models::personal_agent::merge_settings_json(
         r#"{"prefs":{"tone":"short"}}"#,
         &PersonalAgentSettings::default(),
@@ -15439,6 +15449,7 @@ mod against_a_forge {
                     done_when: None,
                     depends_on: vec![],
                     confirmed: true,
+                    work_snapshot: None,
                 }],
                 None,
                 None,
@@ -21070,6 +21081,158 @@ async fn a_step_still_failed_after_its_assistants_turn_makes_the_plan_stuck_unti
         data["plan"]["changes"][0]["reason"],
         "the researcher is down"
     );
+}
+
+/// A step another assistant carries out takes that assistant's work agent,
+/// options and standing instructions — and the dispatch it becomes is still
+/// the plan assistant's own.
+#[tokio::test]
+async fn a_cross_assistant_step_runs_on_the_others_work_and_the_plan_still_owns_the_dispatch() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    svc::save_bot(
+        &primary.db.conn,
+        w,
+        svc::AgentWrite {
+            work: Some(svc::AgentColumns::of(&brain(AgentType::Codex))),
+            work_instructions: Some(Some("Be strict.".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Next door", "steps": [
+            { "title": "Do it", "to": w, "mode": "chat", "prompt": "Do the thing." }
+        ] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n, card) = plan_card(&primary, id).await;
+    // The card says who runs it: the worker, on Codex.
+    assert_eq!(card["plan"]["steps"][0]["target_kind"], "bot");
+    assert_eq!(card["plan"]["steps"][0]["agent_type"], "codex");
+    primary.act_on_notice(n.id, "start").await.unwrap();
+    let s = until_step(&primary, id, 1, StepState::Running).await;
+    let d = dispatch_state(&primary, s.dispatch_id.unwrap()).await;
+    // Ownership stays the plan's: its assistant, not the worker.
+    assert_eq!(d.bot_id, Some(primary.bot().await));
+    // What runs it is the worker's own work config.
+    let work = super::dispatch::work_of(&d);
+    assert_eq!(work.agent_type, AgentType::Codex);
+    assert_eq!(work.name, "Dev");
+    assert_eq!(work.instructions, "Be strict.");
+}
+
+/// A step on another assistant's work config is stored unconfirmed, and
+/// nothing hands it out — not even the clock's look — until the owner
+/// confirms it.
+#[tokio::test]
+async fn a_cross_assistant_step_waits_for_the_owner_before_it_is_handed_out() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let out = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Not yet", "steps": [
+            { "title": "Do it", "to": w, "mode": "chat", "prompt": "Do the thing." }
+        ] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let s = plan_steps(&primary, id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed, "it is the owner's word that lets it go");
+    assert!(s.dispatch_id.is_none());
+    assert!(s.message_id.is_none());
+    assert!(
+        s.work_snapshot.is_some(),
+        "it is bound to the config it was approved with"
+    );
+    // The clock's look hands nothing out while it waits on the owner.
+    primary.plan_tick().await;
+    let s = plan_steps(&primary, id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(s.dispatch_id.is_none());
+    assert!(s.message_id.is_none());
+    // Their start confirms it, and it goes.
+    let (n, _) = plan_card(&primary, id).await;
+    primary.act_on_notice(n.id, "start").await.unwrap();
+    let s = until_step(&primary, id, 1, StepState::Running).await;
+    assert!(s.dispatch_id.is_some());
+}
+
+/// A config changed between the owner's approval and the step's start is
+/// not started on silently: the step goes back to waiting, says why, and
+/// runs on the new config only once confirmed again.
+#[tokio::test]
+async fn a_work_config_changed_after_approval_is_not_started_on_until_confirmed_again() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    svc::save_bot(
+        &primary.db.conn,
+        w,
+        svc::AgentWrite {
+            work: Some(svc::AgentColumns::of(&brain(AgentType::Codex))),
+            work_instructions: Some(Some("Be strict.".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let out = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Moved meanwhile", "steps": [
+            { "title": "Do it", "to": w, "mode": "chat", "prompt": "Do the thing." }
+        ] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n, _) = plan_card(&primary, id).await;
+    // Approved on Codex; its work is moved to Claude Code before it starts.
+    svc::save_bot(
+        &primary.db.conn,
+        w,
+        svc::AgentWrite {
+            work: Some(svc::AgentColumns::of(&brain(AgentType::ClaudeCode))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    primary.act_on_notice(n.id, "start").await.unwrap();
+    // Not started on the new config: put back, waiting, and said why.
+    let mut s = plan_steps(&primary, id).await.remove(0);
+    for _ in 0..200 {
+        if s.error.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        s = plan_steps(&primary, id).await.remove(0);
+    }
+    assert!(
+        s.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("config has changed since"),
+        "{:?}",
+        s.error
+    );
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed);
+    assert!(s.dispatch_id.is_none());
+    assert!(s.message_id.is_none());
+    // Their word on the new config lets it go, on that config.
+    primary.act_on_notice(n.id, "confirm:1").await.unwrap();
+    let s = until_step(&primary, id, 1, StepState::Running).await;
+    let d = dispatch_state(&primary, s.dispatch_id.unwrap()).await;
+    assert_eq!(super::dispatch::work_of(&d).agent_type, AgentType::ClaudeCode);
 }
 
 #[tokio::test]

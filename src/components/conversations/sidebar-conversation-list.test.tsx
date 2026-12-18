@@ -568,16 +568,14 @@ describe("SidebarConversationList — folder drag gesture", () => {
     store.tabSpec = []
     // Fixed geometry: viewport / drag surface anchored at top=0 and tall enough
     // that the test pointer Ys stay clear of the autoscroll edges.
-    // Folder rows are stacked 32px apart, in DOM order, so a pointer Y picks a
-    // real row: the drag now measures the live list instead of a collapsed
-    // surface, and a single shared rect would make every row identical.
+    // Give the drop rows fixed positions, in DOM order.
+    // Both the wrapper and its heading share the same test geometry.
     rectSpy = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement) {
-        const rows = Array.from(
-          document.querySelectorAll("[data-folder-id]")
-        ) as HTMLElement[]
-        const index = rows.indexOf(this)
+        const rowSelector = "[data-folder-drop-id], [data-group-drop-id]"
+        const rows = Array.from(document.querySelectorAll(rowSelector))
+        const index = rows.indexOf(this.closest(rowSelector) ?? this)
         if (index >= 0) {
           return {
             top: index * 32,
@@ -632,34 +630,137 @@ describe("SidebarConversationList — folder drag gesture", () => {
     })
   }
 
-  // Press folder 1, rest until the reorder arms (mounts the collapsed surface),
-  // then move to y=40 → slot floor(40/32)=1 (a MIDDLE slot, distinct from the
-  // bottom-clamp value the old bug produced), i.e. order [1,2,3] → [2,1,3].
+  // Move to folder 2, which has shifted into the first slot during the drag.
+  // The line below that row corresponds to [1,2,3] → [2,1,3].
+  const afterShiftedFolderTwo = 24
+
   function dragFolderOneToSlotOne() {
     act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
     restOnRow()
-    // Arming flips into drag mode. The surface is not mounted yet, so this move
-    // must NOT retarget (the regression Codex flagged).
-    act(() => firePointer(window, "pointermove", { clientY: 120 }))
-    // Surface mounted now → retarget to slot 1.
-    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    act(() =>
+      firePointer(window, "pointermove", { clientY: afterShiftedFolderTwo })
+    )
   }
+
+  it("closes the source slot as soon as the floating folder appears and restores it on cancellation", () => {
+    const { container } = render(tree())
+    const source = () => container.querySelector('[data-folder-drop-id="1"]')
+    const next = container.querySelector('[data-folder-drop-id="2"]')!
+    const startY = next.getBoundingClientRect().top
+    const height = source()?.getBoundingClientRect().height ?? 0
+
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 16 }))
+    restOnRow()
+
+    expect(
+      document.querySelector('[data-sidebar-drag-ghost="folder"]')
+    ).not.toBeNull()
+    expect(source()).toBeNull()
+    expect(next.getBoundingClientRect().top).toBe(startY - height)
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+
+    act(() => firePointer(window, "pointercancel", { clientY: 16 }))
+    expect(source()).not.toBeNull()
+    expect(next.getBoundingClientRect().top).toBe(startY)
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+  })
 
   it("commits the reorder to the targeted slot on pointerup", async () => {
     render(tree())
     dragFolderOneToSlotOne()
     await act(async () => {
-      firePointer(window, "pointerup", { clientY: 40 })
+      firePointer(window, "pointerup", { clientY: afterShiftedFolderTwo })
     })
     expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledTimes(1)
-    // A middle slot — not the last — so this can only pass with correct
-    // surface-relative targeting, not the old bottom-clamp behavior. The wire
-    // format is the full layout: with no groups, three top-level folders.
+    // The wire format contains the full layout: three top-level folders.
     expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledWith([
       { kind: "folder", id: 2, groupId: null },
       { kind: "folder", id: 1, groupId: null },
       { kind: "folder", id: 3, groupId: null },
     ])
+  })
+
+  it("shows the insertion line at the hovered empty group and drops into it", async () => {
+    const folders = [
+      { ...folder(1, "Web app"), group_id: 7 },
+      { ...folder(2, "API server"), group_id: 8 },
+    ]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      folderGroups: [
+        { id: 9, name: "Empty group", sort_order: 1, color: "inherit" },
+        { id: 7, name: "Frontend", sort_order: 2, color: "inherit" },
+        { id: 8, name: "Backend", sort_order: 3, color: "inherit" },
+      ],
+    })
+    const { container, getByRole } = render(tree())
+    const backend = getByRole("button", { name: "Backend" })
+    const backendStartY = backend.getBoundingClientRect().top
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 80 }))
+    restOnRow()
+    expect(backend.getBoundingClientRect().top).toBe(backendStartY - 32)
+    const header = getByRole("button", { name: "Empty group" })
+    const clientY = header.getBoundingClientRect().top + 20
+    act(() => firePointer(window, "pointermove", { clientX: 90, clientY }))
+
+    expect(
+      container.querySelector(
+        '[data-group-drop-id="9"] [data-folder-drop-edge="after"]'
+      )
+    ).not.toBeNull()
+    expect(container.querySelectorAll("[data-folder-drop-edge]")).toHaveLength(
+      1
+    )
+    expect(
+      document.querySelector<HTMLElement>('[data-sidebar-drag-ghost="folder"]')
+        ?.style.transform
+    ).toBe(`translate3d(104px, calc(${clientY}px - 50%), 0)`)
+
+    await act(async () => {
+      firePointer(window, "pointerup", { clientX: 90, clientY })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledWith([
+      { kind: "group", id: 9, groupId: null },
+      { kind: "folder", id: 1, groupId: 9 },
+      { kind: "group", id: 7, groupId: null },
+      { kind: "group", id: 8, groupId: null },
+      { kind: "folder", id: 2, groupId: 8 },
+    ])
+  })
+
+  it("uses the shifted folder row for a drop back into the original position", async () => {
+    const { container } = render(tree())
+    dragFolderOneToSlotOne()
+    expect(
+      container.querySelector(
+        '[data-folder-drop-id="2"] [data-folder-drop-edge="after"]'
+      )
+    ).not.toBeNull()
+
+    act(() => firePointer(window, "pointermove", { clientY: 8 }))
+    expect(
+      container.querySelector(
+        '[data-folder-drop-id="2"] [data-folder-drop-edge="before"]'
+      )
+    ).not.toBeNull()
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 8 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+  })
+
+  it("cancels if the indicated folder is closed before release", async () => {
+    render(tree())
+    dragFolderOneToSlotOne()
+    act(() => {
+      const folders = [folder(1, "F1"), folder(3, "F3")]
+      useAppWorkspaceStore.setState({ folders, allFolders: folders })
+    })
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: afterShiftedFolderTwo })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
   })
 
   it("reconciles the drop against a folder closed after the last pointer move", async () => {
@@ -676,7 +777,7 @@ describe("SidebarConversationList — folder drag gesture", () => {
       useAppWorkspaceStore.setState({ folders, allFolders: folders })
     })
     await act(async () => {
-      firePointer(window, "pointerup", { clientY: 40 })
+      firePointer(window, "pointerup", { clientY: afterShiftedFolderTwo })
     })
     expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledWith([
       { kind: "folder", id: 2, groupId: null },
@@ -703,9 +804,11 @@ describe("SidebarConversationList — folder drag gesture", () => {
     // not reordering, so the gesture is abandoned instead of hijacked.
     act(() => firePointer(window, "pointermove", { clientY: 120 }))
     restOnRow()
-    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    act(() =>
+      firePointer(window, "pointermove", { clientY: afterShiftedFolderTwo })
+    )
     await act(async () => {
-      firePointer(window, "pointerup", { clientY: 40 })
+      firePointer(window, "pointerup", { clientY: afterShiftedFolderTwo })
     })
     expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
   })
@@ -716,12 +819,22 @@ describe("SidebarConversationList — folder drag gesture", () => {
     restOnRow()
     // A real target first, so the assertion below is about the cancel and not
     // about a gesture that never targeted anything.
-    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    act(() =>
+      firePointer(window, "pointermove", { clientY: afterShiftedFolderTwo })
+    )
     // x=400 is past the mocked surface's right edge (200): the pointer is over
     // the chat pane, not the folder column.
-    act(() => firePointer(window, "pointermove", { clientY: 40, clientX: 400 }))
+    act(() =>
+      firePointer(window, "pointermove", {
+        clientY: afterShiftedFolderTwo,
+        clientX: 400,
+      })
+    )
     await act(async () => {
-      firePointer(window, "pointerup", { clientY: 40, clientX: 400 })
+      firePointer(window, "pointerup", {
+        clientY: afterShiftedFolderTwo,
+        clientX: 400,
+      })
     })
     expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
   })
@@ -730,11 +843,26 @@ describe("SidebarConversationList — folder drag gesture", () => {
     render(tree())
     act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
     restOnRow()
-    act(() => firePointer(window, "pointermove", { clientY: 40 }))
-    act(() => firePointer(window, "pointermove", { clientY: 40, clientX: 400 }))
-    act(() => firePointer(window, "pointermove", { clientY: 40, clientX: 20 }))
+    act(() =>
+      firePointer(window, "pointermove", { clientY: afterShiftedFolderTwo })
+    )
+    act(() =>
+      firePointer(window, "pointermove", {
+        clientY: afterShiftedFolderTwo,
+        clientX: 400,
+      })
+    )
+    act(() =>
+      firePointer(window, "pointermove", {
+        clientY: afterShiftedFolderTwo,
+        clientX: 20,
+      })
+    )
     await act(async () => {
-      firePointer(window, "pointerup", { clientY: 40, clientX: 20 })
+      firePointer(window, "pointerup", {
+        clientY: afterShiftedFolderTwo,
+        clientX: 20,
+      })
     })
     expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledWith([
       { kind: "folder", id: 2, groupId: null },
@@ -758,7 +886,9 @@ describe("SidebarConversationList — folder drag gesture", () => {
   it("aborts without persisting on pointercancel", () => {
     render(tree())
     dragFolderOneToSlotOne()
-    act(() => firePointer(window, "pointercancel", { clientY: 40 }))
+    act(() =>
+      firePointer(window, "pointercancel", { clientY: afterShiftedFolderTwo })
+    )
     expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
   })
 

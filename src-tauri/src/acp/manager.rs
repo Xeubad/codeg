@@ -4111,11 +4111,18 @@ impl ConnectionManager {
         };
 
         let mut result = Vec::with_capacity(entries.len());
+        let now = chrono::Utc::now();
         for (id, agent_type, state) in entries {
+            let state = state.read().await;
             result.push(ConnectionInfo {
                 id,
                 agent_type,
-                status: state.read().await.status.clone(),
+                status: state.status.clone(),
+                conversation_id: state.conversation_id,
+                background_running: matches!(
+                    state.status,
+                    ConnectionStatus::Connected | ConnectionStatus::Prompting
+                ) && state.has_active_background_work(now),
             });
         }
         result
@@ -6573,12 +6580,23 @@ mod tests {
             let connections = mgr.connections.lock().await;
             connections.get("c1").unwrap().state.clone()
         };
-        state.write().await.status = ConnectionStatus::Prompting;
+        {
+            let mut state = state.write().await;
+            state.status = ConnectionStatus::Prompting;
+            state.conversation_id = Some(42);
+            state.background_outstanding = 1;
+            state.background_activity_at = Some(chrono::Utc::now());
+        }
 
         let rows = mgr.list_connections().await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "c1");
         assert_eq!(rows[0].status, ConnectionStatus::Prompting);
+        assert_eq!(rows[0].conversation_id, Some(42));
+        assert!(rows[0].background_running);
+
+        state.write().await.status = ConnectionStatus::Disconnected;
+        assert!(!mgr.list_connections().await[0].background_running);
     }
 
     /// The restore gate reads the same session status. A connection still in

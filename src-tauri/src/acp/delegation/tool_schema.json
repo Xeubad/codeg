@@ -2762,7 +2762,7 @@
                   "integer",
                   "string"
                 ],
-                "description": "\"self\" (default; with `mode`, `project_id`) or an assistant id/name from bot_list."
+                "description": "\"self\" (default; with `mode`, `project_id`) or an assistant id/name from bot_list: a message, or with `mode`, work its configured agent does for this plan (the owner confirms it)."
               },
               "mode": {
                 "type": "string",
@@ -2770,7 +2770,8 @@
                   "task",
                   "chat",
                   "session"
-                ]
+                ],
+                "description": "Yours (with `to` self), or — with `to` another assistant — work its configured agent runs for this plan; project_id and deliverable apply as for your own."
               },
               "project_id": {
                 "type": "integer"
@@ -2849,7 +2850,8 @@
                 "type": [
                   "integer",
                   "string"
-                ]
+                ],
+                "description": "\"self\" or an assistant id/name from bot_list: a message, or with `mode`, work its configured agent does for this plan (the owner confirms it)."
               },
               "mode": {
                 "type": "string",
@@ -2857,7 +2859,8 @@
                   "task",
                   "chat",
                   "session"
-                ]
+                ],
+                "description": "Yours (with `to` self), or — with `to` another assistant — work its configured agent runs for this plan; project_id and deliverable apply as for your own."
               },
               "project_id": {
                 "type": "integer"

@@ -55,6 +55,8 @@ pub struct NewStep {
     pub done_when: Option<String>,
     pub depends_on: Vec<i32>,
     pub confirmed: bool,
+    /// The work config the step was approved with (see the entity field).
+    pub work_snapshot: Option<String>,
 }
 
 impl NewStep {
@@ -73,6 +75,7 @@ impl NewStep {
             done_when: s.done_when.clone(),
             depends_on: s.deps(),
             confirmed: s.confirmed,
+            work_snapshot: s.work_snapshot.clone(),
         }
     }
 }
@@ -94,6 +97,7 @@ fn step_active(plan_id: i32, s: NewStep, now: DateTime<Utc>) -> step::ActiveMode
         depends_on: Set(serde_json::to_string(&s.depends_on).unwrap_or_else(|_| "[]".into())),
         state: Set(StepState::Pending),
         confirmed: Set(s.confirmed),
+        work_snapshot: Set(s.work_snapshot),
         dispatch_id: Set(None),
         message_id: Set(None),
         attempt: Set(0),
@@ -494,7 +498,8 @@ pub async fn update_step<C: ConnectionTrait>(
                 step::Column::DependsOn,
                 Expr::value(serde_json::to_string(&c.depends_on).unwrap_or_else(|_| "[]".into())),
             )
-            .col_expr(step::Column::Confirmed, Expr::value(c.confirmed));
+            .col_expr(step::Column::Confirmed, Expr::value(c.confirmed))
+            .col_expr(step::Column::WorkSnapshot, Expr::value(c.work_snapshot));
     }
     if let Some(s) = w.state {
         q = q.col_expr(step::Column::State, Expr::value(s));

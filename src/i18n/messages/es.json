@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "Bajar",
       "sectionOrderItemLabel": "{name} — posición {position} de {total}",
       "statusRunningBadge": "Ejecutando",
+      "statusBackgroundRunningBadge": "En ejecución en segundo plano",
       "runningCountBadge": "{count, plural, one {# sesión en ejecución} other {# sesiones en ejecución}}",
       "statusCancelledBadge": "Cancelado",
       "awaitingCountBadge": "{count, plural, one {# sesión te espera} other {# sesiones te esperan}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "Buscar",
       "dialogTitleWithFolder": "Buscar — {name}",
+      "currentProject": "Proyecto actual",
+      "allProjects": "Todos los proyectos",
+      "projectFilePlaceholder": "Buscar archivos en todos los proyectos…",
+      "typeToSearchProjectFiles": "Escribe un nombre o una ruta para buscar archivos",
       "tabConversations": "Conversaciones",
       "tabFiles": "Archivos",
       "placeholder": "Buscar conversaciones...",
@@ -10516,6 +10521,17 @@
       },
       "paused": "Compactación automática en pausa en esta sesión",
       "resume": "Reanudar",
+      "pauseReason": {
+        "failures": "Dos compactaciones seguidas fallaron, así que codeg la pausó en esta sesión.",
+        "ineffective": "Dos compactaciones seguidas liberaron poco contexto, así que codeg la pausó en esta sesión."
+      },
+      "resumeReadOnly": "Reanúdala desde el proceso de codeg que ejecuta este asistente.",
+      "compactionAfter": {
+        "ok": "lectura posterior pendiente",
+        "running": "lectura posterior pendiente",
+        "failed": "sin lectura posterior",
+        "canceled": "sin lectura posterior"
+      },
       "queued": "En espera",
       "queuedValue": "{messages} mensajes · {events} actualizaciones",
       "dispatchSlots": "Conversaciones asignadas",
@@ -10607,7 +10623,7 @@
       "agentOptions": "Modelo y opciones",
       "switchNote": "Cambiar a otro agente inicia una sesión nueva con tu próximo mensaje. No reanuda una anterior; en su lugar, codeg le pasa la línea de tiempo a la sesión nueva.",
       "autoCompact": "Umbral de compactación automática",
-      "autoCompactHint": "Cuando el contexto está al menos así de lleno, codeg envía el comando de compactación antes del próximo mensaje. 0 la desactiva. Mantenlo por debajo del umbral propio del agente.",
+      "autoCompactHint": "Predeterminado 0. 0 solo desactiva la compactación automática de codeg antes del próximo mensaje; la compactación manual y la del propio agente siguen funcionando. Si lo fijas, codeg envía el comando de compactación antes del próximo mensaje cuando el contexto esté al menos así de lleno. Mantenlo por debajo del umbral propio del agente.",
       "compactCommand": "Comando de compactación",
       "compactCommandHint": "Se envía tal cual. Si lo dejas vacío, se usa el propio del agente (/compact, /compress…). Se borra al cambiar a otro agente.",
       "compactionNote": "Compactar mantiene la misma sesión: el próximo mensaje lleva una tarjeta de estado con la personalidad, las reglas y los asuntos pendientes. Si compactar no sirve dos veces seguidas, la compactación automática se pausa en esa sesión.",

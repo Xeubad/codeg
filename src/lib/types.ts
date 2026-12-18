@@ -2218,6 +2218,9 @@ export interface SegmentInfo {
   compactions_manual: number
   compactions_agent: number
   auto_compact_paused: boolean
+  /** Why automatic compaction paused this segment. Absent on older
+   *  backends: the UI then reads what it can from the compaction counts. */
+  paused_reason?: "ineffective" | "failures" | null
 }
 
 export type DispatchMode = "task" | "chat" | "session"
@@ -6781,6 +6784,8 @@ export interface ConnectionInfo {
   id: string
   agent_type: AgentType
   status: ConnectionStatus
+  conversation_id?: number | null
+  background_running?: boolean
 }
 
 // Live connection bound to a conversation, returned by

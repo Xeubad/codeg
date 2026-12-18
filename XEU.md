@@ -3,6 +3,10 @@
 > **给所有 coding agent：改这个仓库之前先读完这一页。**
 > 这里是 `Xeubad/codeg` 的个人定制版（`codeg-xeu`），不是上游。上游是 `spacering-net/codeg`。
 
+## Personal Agent 开发入口（仅本 fork）
+
+接到 PA、跨助手派发或项目开发团队任务时，先读 [开发入口与统筹派工词](docs/xeu/personal-agent/README.md) 和 [V1 修复验收](docs/xeu/personal-agent/V1.md)。先验证一个工作助手在正确项目的工作树交付，再按需读 [团队、手机与迁移路线](docs/xeu/personal-agent/ROADMAP.md)。路线图不是开工授权；不自动同步上游、不并行开发 Herdr。
+
 ## 仓库路径与 PR 去向
 
 - **二开 checkout**：`/Users/xeu/Desktop/Work/Project/codeg`。`origin = Xeubad/codeg`，`upstream = spacering-net/codeg`；在这里日常二开、同步官方版本和独立发版。

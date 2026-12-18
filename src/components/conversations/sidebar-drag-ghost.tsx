@@ -38,11 +38,7 @@ export function SidebarDragGhost({
   const Icon = kind === "group" ? Layers : FolderOpen
 
   useLayoutEffect(() => {
-    const node = ghostRef.current
-    if (!node) return
-    // The anchor passes through the same offset the live moves use, so the chip
-    // does not jump the first time the pointer moves.
-    node.style.transform = `translate3d(${x + GHOST_OFFSET_X}px, ${y + GHOST_OFFSET_Y}px, 0)`
+    positionSidebarDragGhost(ghostRef.current, x, y)
     // Mount-time anchor only — subsequent moves are imperative.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -62,9 +58,8 @@ export function SidebarDragGhost({
   )
 }
 
-/** Offset from the pointer, so the chip never sits under the cursor itself. */
-export const GHOST_OFFSET_X = 14
-export const GHOST_OFFSET_Y = 10
+/** Leave the cursor visible beside the chip. */
+const GHOST_OFFSET_X = 14
 
 /**
  * Paint the chip as "release cancels" once the pointer leaves the folder
@@ -90,5 +85,5 @@ export function positionSidebarDragGhost(
   clientY: number
 ): void {
   if (!node) return
-  node.style.transform = `translate3d(${clientX + GHOST_OFFSET_X}px, ${clientY + GHOST_OFFSET_Y}px, 0)`
+  node.style.transform = `translate3d(${clientX + GHOST_OFFSET_X}px, calc(${clientY}px - 50%), 0)`
 }

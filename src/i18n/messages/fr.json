@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "Descendre",
       "sectionOrderItemLabel": "{name} — position {position} sur {total}",
       "statusRunningBadge": "En cours",
+      "statusBackgroundRunningBadge": "En cours en arrière-plan",
       "runningCountBadge": "{count, plural, one {# session en cours} other {# sessions en cours}}",
       "statusCancelledBadge": "Annulé",
       "awaitingCountBadge": "{count, plural, one {# session t'attend} other {# sessions t'attendent}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "Rechercher",
       "dialogTitleWithFolder": "Rechercher — {name}",
+      "currentProject": "Projet actuel",
+      "allProjects": "Tous les projets",
+      "projectFilePlaceholder": "Rechercher des fichiers dans tous les projets…",
+      "typeToSearchProjectFiles": "Saisissez un nom ou un chemin de fichier",
       "tabConversations": "Conversations",
       "tabFiles": "Fichiers",
       "placeholder": "Rechercher des conversations...",
@@ -10516,6 +10521,17 @@
       },
       "paused": "Compactage auto suspendu pour cette session",
       "resume": "Reprendre",
+      "pauseReason": {
+        "failures": "Deux compactages consécutifs ont échoué, donc codeg l'a suspendu pour cette session.",
+        "ineffective": "Deux compactages consécutifs ont libéré peu de contexte, donc codeg l'a suspendu pour cette session."
+      },
+      "resumeReadOnly": "Reprenez-la depuis le processus codeg qui exécute cet assistant.",
+      "compactionAfter": {
+        "ok": "relevé suivant en attente",
+        "running": "relevé suivant en attente",
+        "failed": "pas de relevé après",
+        "canceled": "pas de relevé après"
+      },
       "queued": "En attente",
       "queuedValue": "{messages} messages · {events} mises à jour",
       "dispatchSlots": "Conversations confiées",
@@ -10607,7 +10623,7 @@
       "agentOptions": "Modèle et options",
       "switchNote": "Passer à un autre agent démarre une nouvelle session avec votre prochain message. L'ancienne n'est pas reprise ; codeg transmet plutôt la chronologie à la nouvelle session.",
       "autoCompact": "Seuil de compactage automatique",
-      "autoCompactHint": "Quand le contexte est au moins rempli à ce point, codeg envoie la commande de compactage avant le prochain message. 0 le désactive. Restez en dessous du déclencheur propre à l'agent.",
+      "autoCompactHint": "Valeur par défaut 0. 0 désactive uniquement le compactage automatique de codeg avant le prochain message ; le compactage manuel et celui de l'agent lui-même continuent de fonctionner. Une fois défini, codeg envoie la commande de compactage avant le prochain message dès que le contexte est au moins rempli à ce point. Restez en dessous du déclencheur propre à l'agent.",
       "compactCommand": "Commande de compactage",
       "compactCommandHint": "Envoyée telle quelle. Vide : celle de l'agent (/compact, /compress…). Effacée quand vous passez à un autre agent.",
       "compactionNote": "Le compactage conserve la même session : le prochain message emporte une fiche d'état avec la persona, les règles et les points en suspens. Si le compactage n'aide pas deux fois de suite, le compactage automatique est suspendu pour cette session.",

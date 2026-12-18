@@ -2373,6 +2373,7 @@
       "sectionOrderMoveDown": "Nach unten",
       "sectionOrderItemLabel": "{name} — Position {position} von {total}",
       "statusRunningBadge": "Läuft",
+      "statusBackgroundRunningBadge": "Läuft im Hintergrund",
       "runningCountBadge": "{count, plural, one {# laufende Sitzung} other {# laufende Sitzungen}}",
       "statusCancelledBadge": "Abgebrochen",
       "awaitingCountBadge": "{count, plural, one {# Sitzung wartet auf dich} other {# Sitzungen warten auf dich}}",
@@ -2647,6 +2648,10 @@
     "search": {
       "dialogTitle": "Suchen",
       "dialogTitleWithFolder": "Suchen — {name}",
+      "currentProject": "Aktuelles Projekt",
+      "allProjects": "Alle Projekte",
+      "projectFilePlaceholder": "Projektübergreifend nach Dateien suchen…",
+      "typeToSearchProjectFiles": "Dateiname oder Pfad für die Suche eingeben",
       "tabConversations": "Konversationen",
       "tabFiles": "Dateien",
       "placeholder": "Konversationen suchen...",
@@ -10516,6 +10521,17 @@
       },
       "paused": "Automatische Verdichtung für diese Sitzung pausiert",
       "resume": "Fortsetzen",
+      "pauseReason": {
+        "failures": "Zwei Verdichtungen in Folge sind fehlgeschlagen, deshalb hat codeg sie für diese Sitzung pausiert.",
+        "ineffective": "Zwei Verdichtungen in Folge haben kaum Kontext freigegeben, deshalb hat codeg sie für diese Sitzung pausiert."
+      },
+      "resumeReadOnly": "Setze sie in dem codeg-Prozess fort, der diesen Assistenten ausführt.",
+      "compactionAfter": {
+        "ok": "Messwert danach steht noch aus",
+        "running": "Messwert danach steht noch aus",
+        "failed": "kein Messwert danach",
+        "canceled": "kein Messwert danach"
+      },
       "queued": "Wartend",
       "queuedValue": "{messages} Nachrichten · {events} Rückmeldungen",
       "dispatchSlots": "Zugewiesene Unterhaltungen",
@@ -10607,7 +10623,7 @@
       "agentOptions": "Modell und Optionen",
       "switchNote": "Der Wechsel zu einem anderen Agenten startet mit deiner nächsten Nachricht eine neue Sitzung. Eine alte wird nicht fortgesetzt; stattdessen übergibt codeg der neuen Sitzung die Zeitleiste.",
       "autoCompact": "Schwellenwert für automatische Verdichtung",
-      "autoCompactHint": "Ist der Kontext mindestens so voll, sendet codeg vor der nächsten Nachricht den Verdichtungsbefehl. 0 schaltet sie aus. Halte den Wert unter dem eigenen Auslöser des Agenten.",
+      "autoCompactHint": "Standard 0. 0 schaltet nur die automatische Verdichtung von codeg vor der nächsten Nachricht aus; manuelle Verdichtung und die des Agenten selbst funktionieren weiter. Wenn gesetzt, sendet codeg den Verdichtungsbefehl vor der nächsten Nachricht, sobald der Kontext mindestens so voll ist. Halte den Wert unter dem eigenen Auslöser des Agenten.",
       "compactCommand": "Verdichtungsbefehl",
       "compactCommandHint": "Wird wörtlich gesendet. Leer wählt den eigenen Befehl des Agenten (/compact, /compress…). Wird beim Wechsel zu einem anderen Agenten geleert.",
       "compactionNote": "Verdichten behält dieselbe Sitzung bei: Die nächste Nachricht enthält eine Statuskarte mit Persona, Regeln und offenen Punkten. Hilft das Verdichten zweimal hintereinander nicht, pausiert die automatische Verdichtung für diese Sitzung.",

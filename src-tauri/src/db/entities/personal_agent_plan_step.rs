@@ -84,6 +84,12 @@ pub struct Model {
     pub depends_on: String,
     pub state: StepState,
     pub confirmed: bool,
+    /// The work config it was approved with, for a step another
+    /// assistant's configured agent carries out: JSON of its agent type,
+    /// options and standing instructions. It goes out on that config or not
+    /// at all — one changed since waits for the owner to confirm again.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub work_snapshot: Option<String>,
     pub dispatch_id: Option<i32>,
     pub message_id: Option<i32>,
     pub attempt: i32,

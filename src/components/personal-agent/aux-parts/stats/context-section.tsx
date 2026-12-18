@@ -3,18 +3,12 @@
 /** Its context: how full it is, against the threshold where codeg
  *  compacts it. */
 
-import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { Play } from "lucide-react"
-import { toast } from "sonner"
-import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
-import { useBotId } from "@/contexts/personal-agent-context"
-import { personalAgentResumeAutoCompact } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
 import type { PersonalAgentSnapshot } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
+import { CompactionPause } from "../../compaction-pause"
 import { PANEL_SURFACE } from "../../panel-section"
 import { useWhen } from "./runtime-card"
 
@@ -66,14 +60,17 @@ export function ContextSection({
   const t = useTranslations("PersonalAgent.status")
   const to = useTranslations("PersonalAgent.overview")
   const when = useWhen()
-  const [resuming, setResuming] = useState(false)
-  const botId = useBotId()
   const { status } = snapshot
-  const seg = status.segment
   const last = status.last_compaction
   const percent = status.usage?.percent ?? null
   const threshold = status.auto_compact_percent
   const marked = threshold > 0 && threshold < 100
+  // A compaction's reading after it is filled in from the next reading;
+  // until then the range is the old one, and the line says which.
+  const afterNote =
+    last && last.before_percent != null && last.after_percent == null
+      ? t(`compactionAfter.${last.status}`)
+      : null
   return (
     <section
       data-pa-context
@@ -138,7 +135,14 @@ export function ContextSection({
               : t("usageUnknownOffline")}
         </p>
         {last ? (
-          <p className="text-xs leading-5 text-muted-foreground">
+          <p
+            className={cn(
+              "text-xs leading-5",
+              last.status === "failed"
+                ? "text-destructive"
+                : "text-muted-foreground"
+            )}
+          >
             {to("lastCompaction", {
               when: when(last.at),
               outcome: t(`compactionStatus.${last.status}`),
@@ -147,30 +151,14 @@ export function ContextSection({
                   ? ` · ${Math.round(last.before_percent)}% → ${Math.round(last.after_percent)}%`
                   : "",
             })}
+            {afterNote ? ` · ${afterNote}` : null}
           </p>
         ) : null}
-        {seg?.auto_compact_paused ? (
-          <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs">
-            <span className="text-amber-800 dark:text-amber-200">
-              {t("paused")}
-            </span>
-            <Button
-              variant="outline"
-              size="xs"
-              className="gap-1 bg-background"
-              disabled={resuming || readOnly}
-              onClick={() => {
-                setResuming(true)
-                personalAgentResumeAutoCompact(botId)
-                  .catch((e) => toast.error(toErrorMessage(e)))
-                  .finally(() => setResuming(false))
-              }}
-            >
-              <Play aria-hidden />
-              {t("resume")}
-            </Button>
-          </div>
-        ) : null}
+        <CompactionPause
+          status={status}
+          readOnly={readOnly}
+          className="mt-1.5"
+        />
       </div>
     </section>
   )
