@@ -2020,6 +2020,8 @@
     "actionFailed": "Aktion fehlgeschlagen: {message}"
   },
   "GeneralSettings": {
+    "conversationTitleEnabled": "KI-Konversationstitel",
+    "conversationTitleDescription": "Generieren und prüfen Sie einen Titel über das Kontextmenü des Konversationstabs. Codeg verwendet das Modell der Konversation oder das Standardmodell ihres Agenten, falls das verwendete Modell unbekannt ist.",
     "loading": "Wird geladen...",
     "sectionTitle": "Allgemein",
     "sectionDescription": "Zentrale Einstellungen für das Standardterminal, die Rendering-Beschleunigung, das @-Erwähnungspanel, das Verhalten beim Schließen des Fensters sowie Benachrichtigungen und Töne.",
@@ -2077,6 +2079,23 @@
     "title": "Einchecken",
     "invalidFolderId": "Ungültige Ordner-ID",
     "loadingRepo": "Repository wird geladen..."
+  },
+  "ConversationTitleGeneration": {
+    "title": "Titel mit KI erzeugen",
+    "description": "Prüfe den Titelvorschlag vor dem Speichern.",
+    "generating": "Titel wird erzeugt…",
+    "suggestedTitle": "Titelvorschlag",
+    "cancel": "Abbrechen",
+    "retry": "Erneut erzeugen",
+    "save": "Speichern",
+    "errors": {
+      "noContent": "Diese Konversation enthält keinen Text zum Zusammenfassen.",
+      "timeout": "Zeitlimit für die Titelerzeugung überschritten.",
+      "emptyAnswer": "Der Agent hat keinen brauchbaren Titel geliefert.",
+      "cancelled": "Die Erzeugung wurde abgebrochen.",
+      "invalidTitle": "Gib einen kurzen, einzeiligen Titel ein.",
+      "titleChanged": "Der Titel wurde geändert oder die Konversation wurde entfernt. Erzeuge den Titel mit dem aktuellen Stand erneut."
+    }
   },
   "CommitMessageGeneration": {
     "generate": "Commit-Nachricht generieren",
@@ -2775,6 +2794,7 @@
       "close": "Schließen"
     },
     "tabs": {
+      "generateTitle": "Titel mit KI erzeugen…",
       "closeConversationTab": "Konversationstab schließen",
       "close": "Schließen",
       "closeOthers": "Andere schließen",

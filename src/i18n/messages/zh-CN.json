@@ -2020,6 +2020,8 @@
     "actionFailed": "操作失败：{message}"
   },
   "GeneralSettings": {
+    "conversationTitleEnabled": "AI 会话标题",
+    "conversationTitleDescription": "开启后，可在会话标签的右键菜单中使用该会话的模型生成标题，确认后保存。若无法读取会话使用的模型，则使用该会话所属智能体的默认模型。",
     "loading": "加载中...",
     "sectionTitle": "常规",
     "sectionDescription": "集中管理默认终端、渲染加速、@ 提及面板、关闭行为、通知与提示音等通用偏好。",
@@ -2077,6 +2079,23 @@
     "title": "提交代码",
     "invalidFolderId": "无效的 folderId",
     "loadingRepo": "正在加载仓库..."
+  },
+  "ConversationTitleGeneration": {
+    "title": "AI 生成标题",
+    "description": "确认建议标题后即可保存，也可以先编辑。",
+    "generating": "正在生成标题…",
+    "suggestedTitle": "建议标题",
+    "cancel": "取消",
+    "retry": "重新生成",
+    "save": "保存",
+    "errors": {
+      "noContent": "这条会话没有可供总结的文本。",
+      "timeout": "生成标题超时。",
+      "emptyAnswer": "Agent 未返回可用的标题。",
+      "cancelled": "已停止生成。",
+      "invalidTitle": "请输入简短的单行标题。",
+      "titleChanged": "标题已更改，或会话已被移除。请重新生成以使用当前标题。"
+    }
   },
   "CommitMessageGeneration": {
     "generate": "生成提交信息",
@@ -2775,6 +2794,7 @@
       "close": "关闭"
     },
     "tabs": {
+      "generateTitle": "AI 生成标题…",
       "closeConversationTab": "关闭会话标签",
       "close": "关闭",
       "closeOthers": "关闭其它",

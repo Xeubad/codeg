@@ -3077,7 +3077,35 @@ pub async fn update_conversation_title_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
     title: String,
+    title_guard: Option<super::conversation_title::ConversationTitleGuard>,
 ) -> Result<(), AppCommandError> {
+    if let Some(guard) = title_guard {
+        let trimmed = title.trim();
+        if !super::conversation_title::valid_title(trimmed) {
+            return Err(crate::text_generation::localized(
+                crate::app_error::AppErrorCode::InvalidInput,
+                "errors.invalidTitle",
+                "Enter a short title on one line",
+            ));
+        }
+        let updated = conversation_service::update_title_if_unchanged(
+            conn,
+            conversation_id,
+            trimmed.to_owned(),
+            guard.title.as_deref(),
+            guard.title_locked,
+        )
+        .await?;
+        return if updated {
+            Ok(())
+        } else {
+            Err(crate::text_generation::localized(
+                crate::app_error::AppErrorCode::InvalidInput,
+                "errors.titleChanged",
+                "The conversation title changed or the conversation was removed",
+            ))
+        };
+    }
     conversation_service::update_title(conn, conversation_id, title)
         .await
         .map_err(AppCommandError::from)
@@ -3109,10 +3137,12 @@ pub async fn update_conversation_title(
     chat_channel_manager: tauri::State<'_, crate::chat_channel::manager::ChatChannelManager>,
     conversation_id: i32,
     title: String,
+    title_guard: Option<super::conversation_title::ConversationTitleGuard>,
 ) -> Result<(), AppCommandError> {
-    update_conversation_title_core(&db.conn, conversation_id, title).await?;
+    update_conversation_title_core(&db.conn, conversation_id, title, title_guard).await?;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, conversation_id).await;
-    sync_conversation_title_to_channels_core(&db.conn, &chat_channel_manager, conversation_id).await;
+    sync_conversation_title_to_channels_core(&db.conn, &chat_channel_manager, conversation_id)
+        .await;
     Ok(())
 }
 
@@ -6268,7 +6298,7 @@ mod tests {
         let conv_id = create_conversation_core(&db.conn, folder_id, AgentType::Gemini, None)
             .await
             .expect("create");
-        update_conversation_title_core(&db.conn, conv_id, "Renamed".into())
+        update_conversation_title_core(&db.conn, conv_id, "Renamed".into(), None)
             .await
             .expect("update");
         let summary = conversation_service::get_by_id(&db.conn, conv_id)

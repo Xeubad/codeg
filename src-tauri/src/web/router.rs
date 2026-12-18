@@ -324,6 +324,14 @@ pub fn build_router_with_srn(
             post(handlers::conversations::update_conversation_title),
         )
         .route(
+            "/generate_conversation_title",
+            post(handlers::conversations::generate_conversation_title),
+        )
+        .route(
+            "/cancel_conversation_title_generation",
+            post(handlers::conversations::cancel_conversation_title_generation),
+        )
+        .route(
             "/update_conversation_pinned",
             post(handlers::conversations::update_conversation_pinned),
         )

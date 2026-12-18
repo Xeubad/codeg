@@ -1,5 +1,5 @@
 import { type ReactNode } from "react"
-import { cleanup, render } from "@testing-library/react"
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -11,6 +11,9 @@ import enMessages from "@/i18n/messages/en.json"
 // 所以直接把那个 hook 的值换成测试用的等待种类。
 const h = vi.hoisted(() => ({
   awaiting: null as BlockingPromptKind | null,
+  generateTitle: vi.fn(),
+  updateTitle: vi.fn(),
+  cancelGeneration: vi.fn(),
 }))
 
 // 拖动机制是 motion 的，不是这里要验证的东西：保留 role / data-* / 事件，
@@ -50,6 +53,12 @@ vi.mock("@/hooks/use-conversation-attention", () => ({
   useAwaitingAnswer: () => h.awaiting,
 }))
 
+vi.mock("@/lib/api", () => ({
+  generateConversationTitle: h.generateTitle,
+  updateConversationTitle: h.updateTitle,
+  cancelConversationTitleGeneration: h.cancelGeneration,
+}))
+
 import { TabItem } from "./tab-item"
 
 const noop = () => {}
@@ -66,11 +75,11 @@ function conversationTab(): TabItemData {
   }
 }
 
-function renderTab() {
+function renderTab(tab = conversationTab()) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TabItem
-        tab={conversationTab()}
+        tab={tab}
         isActive={false}
         isTileMode={false}
         folderName="repo"
@@ -104,6 +113,115 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+describe("TabItem AI title menu", () => {
+  const storageKey = "settings:conversation-title-enabled"
+  const menuName = /Generate title with AI/
+
+  beforeEach(() => {
+    h.generateTitle.mockReset()
+    h.updateTitle.mockReset().mockResolvedValue(undefined)
+    h.cancelGeneration.mockReset().mockResolvedValue(undefined)
+  })
+
+  afterEach(() => localStorage.removeItem(storageKey))
+
+  it("updates the existing conversation menu when the settings window toggles the option", () => {
+    const view = renderTab()
+    fireEvent.contextMenu(view.getByRole("tab"))
+    expect(view.queryByRole("menuitem", { name: menuName })).toBeNull()
+
+    localStorage.setItem(storageKey, "true")
+    fireEvent(window, new StorageEvent("storage", { key: storageKey }))
+    expect(view.getByRole("menuitem", { name: menuName })).toBeEnabled()
+
+    localStorage.setItem(storageKey, "false")
+    fireEvent(window, new StorageEvent("storage", { key: storageKey }))
+    expect(view.queryByRole("menuitem", { name: menuName })).toBeNull()
+  })
+
+  it("saves an edited candidate only after confirmation, for the tab clicked", async () => {
+    localStorage.setItem(storageKey, "true")
+    const titleGuard = { title: "Original", title_locked: false }
+    h.generateTitle.mockResolvedValueOnce({
+      title: "Parser cleanup",
+      title_guard: titleGuard,
+    })
+    const view = renderTab()
+    fireEvent.contextMenu(view.getByRole("tab"))
+    fireEvent.click(view.getByRole("menuitem", { name: menuName }))
+
+    const input = await view.findByDisplayValue("Parser cleanup")
+    expect(h.generateTitle).toHaveBeenCalledWith(1, expect.any(String))
+    expect(h.updateTitle).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: "Parser refactor" } })
+    fireEvent.click(view.getByRole("button", { name: "Save" }))
+    expect(h.updateTitle).toHaveBeenCalledWith(1, "Parser refactor", titleGuard)
+    await waitFor(() => expect(view.queryByRole("dialog")).toBeNull())
+  })
+
+  it.each(["cancel", "disable"])(
+    "cancels an in-flight generation on %s",
+    (action) => {
+      localStorage.setItem(storageKey, "true")
+      h.generateTitle.mockReturnValueOnce(new Promise(() => {}))
+      const view = renderTab()
+      fireEvent.contextMenu(view.getByRole("tab"))
+      fireEvent.click(view.getByRole("menuitem", { name: menuName }))
+      const requestId = h.generateTitle.mock.calls[0][1]
+      if (action === "cancel") {
+        fireEvent.click(view.getByRole("button", { name: "Cancel" }))
+      } else {
+        localStorage.setItem(storageKey, "false")
+        fireEvent(window, new StorageEvent("storage", { key: storageKey }))
+        localStorage.setItem(storageKey, "true")
+        fireEvent(window, new StorageEvent("storage", { key: storageKey }))
+      }
+      expect(h.cancelGeneration).toHaveBeenCalledWith(requestId)
+      expect(h.generateTitle).toHaveBeenCalledTimes(1)
+      expect(h.updateTitle).not.toHaveBeenCalled()
+      expect(view.queryByRole("dialog")).toBeNull()
+    }
+  )
+
+  it("requires a fresh candidate after another client renames the conversation", async () => {
+    localStorage.setItem(storageKey, "true")
+    h.generateTitle.mockResolvedValueOnce({
+      title: "Parser cleanup",
+      title_guard: { title: "Original", title_locked: false },
+    })
+    h.updateTitle.mockRejectedValueOnce({
+      code: "invalid_input",
+      message: "Conflict",
+      i18n_key: "errors.titleChanged",
+    })
+    const view = renderTab()
+    fireEvent.contextMenu(view.getByRole("tab"))
+    fireEvent.click(view.getByRole("menuitem", { name: menuName }))
+    await view.findByDisplayValue("Parser cleanup")
+    fireEvent.click(view.getByRole("button", { name: "Save" }))
+    expect(await view.findByRole("alert")).toHaveTextContent(
+      "The title changed"
+    )
+    expect(view.getByRole("button", { name: "Save" })).toBeDisabled()
+
+    h.generateTitle.mockResolvedValueOnce({
+      title: "Parser changes",
+      title_guard: { title: "Manual rename", title_locked: true },
+    })
+    fireEvent.click(view.getByRole("button", { name: "Try again" }))
+    expect(await view.findByDisplayValue("Parser changes")).toBeEnabled()
+    expect(h.updateTitle).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the AI title menu hidden for drafts even when enabled", () => {
+    localStorage.setItem(storageKey, "true")
+    const view = renderTab({ ...conversationTab(), conversationId: null })
+    fireEvent.contextMenu(view.getByRole("tab"))
+    expect(view.getByRole("menuitem", { name: "Close" })).toBeInTheDocument()
+    expect(view.queryByRole("menuitem", { name: menuName })).toBeNull()
+  })
+})
 
 describe("TabItem awaiting-answer mark", () => {
   it("says in a tooltip WHICH decision the tab is parked on", () => {

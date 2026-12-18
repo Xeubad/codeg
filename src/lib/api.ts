@@ -4858,13 +4858,44 @@ export async function updateConversationStatus(
   })
 }
 
+export interface ConversationTitleGuard {
+  title: string | null
+  title_locked: boolean
+}
+
+interface GeneratedConversationTitle {
+  title: string
+  title_guard: ConversationTitleGuard
+}
+
 export async function updateConversationTitle(
   conversationId: number,
-  title: string
+  title: string,
+  titleGuard?: ConversationTitleGuard
 ): Promise<void> {
   return getTransport().call("update_conversation_title", {
     conversationId,
     title,
+    ...(titleGuard && { titleGuard }),
+  })
+}
+
+export async function generateConversationTitle(
+  conversationId: number,
+  requestId: string
+): Promise<GeneratedConversationTitle> {
+  return getTransport().call(
+    "generate_conversation_title",
+    { conversationId, requestId },
+    { timeoutMs: 120_000 }
+  )
+}
+
+export async function cancelConversationTitleGeneration(
+  requestId: string
+): Promise<void> {
+  return getTransport().call("cancel_conversation_title_generation", {
+    requestId,
   })
 }
 

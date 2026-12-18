@@ -2020,6 +2020,8 @@
     "actionFailed": "操作失敗：{message}"
   },
   "GeneralSettings": {
+    "conversationTitleEnabled": "AI 會話標題",
+    "conversationTitleDescription": "開啟後，可在對話分頁的右鍵選單中使用該對話的模型產生標題，確認後儲存。若無法讀取對話使用的模型，則使用該對話所屬代理的預設模型。",
     "loading": "載入中...",
     "sectionTitle": "一般",
     "sectionDescription": "集中管理預設終端機、渲染加速、@ 提及面板、關閉行為、通知與提示音等通用偏好。",
@@ -2077,6 +2079,23 @@
     "title": "提交程式碼",
     "invalidFolderId": "無效的 folderId",
     "loadingRepo": "正在載入儲存庫..."
+  },
+  "ConversationTitleGeneration": {
+    "title": "AI 產生標題",
+    "description": "確認建議標題後即可儲存，也可以先編輯。",
+    "generating": "正在產生標題…",
+    "suggestedTitle": "建議標題",
+    "cancel": "取消",
+    "retry": "重新產生",
+    "save": "儲存",
+    "errors": {
+      "noContent": "這個會話沒有可供摘要的文字。",
+      "timeout": "產生標題逾時。",
+      "emptyAnswer": "Agent 未傳回可用的標題。",
+      "cancelled": "已停止產生。",
+      "invalidTitle": "請輸入簡短的單行標題。",
+      "titleChanged": "標題已變更，或會話已移除。請重新產生以使用目前的標題。"
+    }
   },
   "CommitMessageGeneration": {
     "generate": "產生提交訊息",
@@ -2775,6 +2794,7 @@
       "close": "關閉"
     },
     "tabs": {
+      "generateTitle": "AI 產生標題…",
       "closeConversationTab": "關閉會話分頁",
       "close": "關閉",
       "closeOthers": "關閉其它",

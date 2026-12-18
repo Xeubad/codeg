@@ -365,6 +365,33 @@ pub async fn update_title(
     Ok(())
 }
 
+/// Save a confirmed title only if the row still has the title and lock state
+/// observed when the candidate was generated.
+pub async fn update_title_if_unchanged(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    title: String,
+    expected_title: Option<&str>,
+    expected_locked: bool,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let title_condition = match expected_title {
+        Some(expected) => conversation::Column::Title.eq(expected),
+        None => conversation::Column::Title.is_null(),
+    };
+    let result = conversation::Entity::update_many()
+        .col_expr(conversation::Column::Title, Expr::value(title))
+        .col_expr(conversation::Column::TitleLocked, Expr::value(true))
+        .col_expr(conversation::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(conversation::Column::TitleLocked.eq(expected_locked))
+        .filter(title_condition)
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
+}
+
 /// Auto-derive counterpart to [`update_title`]: write `title` ONLY when the row
 /// is not user-locked and the value actually changed. Never sets `title_locked`
 /// (the title stays eligible for future auto-refreshes, e.g. when an agent like
@@ -2155,6 +2182,60 @@ mod tests {
     use super::*;
     use crate::acp::delegation::spawner::DelegationLink;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
+
+    #[tokio::test]
+    async fn confirmed_ai_title_requires_current_title_and_lock_state() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-ai-title-guard").await;
+        let row = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .unwrap();
+        assert!(
+            update_title_if_unchanged(&db.conn, row.id, "First title".into(), None, false)
+                .await
+                .unwrap()
+        );
+        let renamed = get_by_id(&db.conn, row.id).await.unwrap();
+        assert_eq!(renamed.title.as_deref(), Some("First title"));
+        assert!(renamed.title_locked);
+
+        assert!(!update_title_if_unchanged(
+            &db.conn,
+            row.id,
+            "Stale title".into(),
+            Some("First title"),
+            false,
+        )
+        .await
+        .unwrap());
+        update_title(&db.conn, row.id, "Manual rename".into())
+            .await
+            .unwrap();
+        assert!(!update_title_if_unchanged(
+            &db.conn,
+            row.id,
+            "Stale title".into(),
+            Some("First title"),
+            true,
+        )
+        .await
+        .unwrap());
+        assert_eq!(
+            get_by_id(&db.conn, row.id).await.unwrap().title.as_deref(),
+            Some("Manual rename")
+        );
+
+        soft_delete(&db.conn, row.id).await.unwrap();
+        assert!(!update_title_if_unchanged(
+            &db.conn,
+            row.id,
+            "Stale title".into(),
+            Some("Manual rename"),
+            true,
+        )
+        .await
+        .unwrap());
+    }
 
     #[tokio::test]
     async fn a_check_is_created_under_the_conversation_it_checks_until_converted() {

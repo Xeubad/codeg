@@ -12694,22 +12694,30 @@ fn heal_respelled_model_pick(option: &SessionConfigOption, value: &str) -> Optio
     };
     let catalog_label = claude_catalog_label(value);
     let names_the_pick = |row: &&SessionConfigSelectOption| {
-        let label = row.name.trim();
-        if label.eq_ignore_ascii_case(value) {
-            return true;
-        }
-        let Some(catalog) = catalog_label.as_deref() else {
-            return false;
-        };
-        label.eq_ignore_ascii_case(catalog)
-            || row
-                .description
-                .as_deref()
-                .is_some_and(|description| description_leads_with(description, catalog))
+        claude_model_label_matches(
+            value,
+            catalog_label.as_deref(),
+            &row.name,
+            row.description.as_deref(),
+        )
     };
     let mut matching = rows.into_iter().filter(names_the_pick);
     let row = matching.next()?;
     matching.next().is_none().then(|| row.value.to_string())
+}
+
+pub(crate) fn claude_model_label_matches(
+    model: &str,
+    catalog_label: Option<&str>,
+    label: &str,
+    description: Option<&str>,
+) -> bool {
+    let label = label.trim();
+    label.eq_ignore_ascii_case(model)
+        || catalog_label.is_some_and(|catalog| {
+            label.eq_ignore_ascii_case(catalog)
+                || description.is_some_and(|text| description_leads_with(text, catalog))
+        })
 }
 
 /// Whether a model row's description opens with `name` as its own segment, the
@@ -12728,7 +12736,7 @@ fn description_leads_with(description: &str, name: &str) -> bool {
 /// `Haiku 4.5` (a snapshot date is not part of the name). `None` for an id not
 /// in that `claude-<family>-<version>` form — an alias, a gateway id, or the
 /// retired `claude-3-7-sonnet-…` order.
-fn claude_catalog_label(id: &str) -> Option<String> {
+pub(crate) fn claude_catalog_label(id: &str) -> Option<String> {
     let (family, version) = claude_catalog_id_parts(id)?;
     let (initial, tail) = family.split_at(1);
     Some(format!(

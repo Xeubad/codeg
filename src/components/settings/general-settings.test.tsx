@@ -114,6 +114,34 @@ describe("GeneralSettings", () => {
     platform.current = "windows"
   })
 
+  it("keeps the AI title opt-in across settings remounts", async () => {
+    const first = renderSettings()
+    const toggle = await screen.findByRole("switch", {
+      name: "AI conversation titles",
+    })
+    expect(toggle).not.toBeChecked()
+    expect(
+      screen.queryByRole("button", { name: "Generation model" })
+    ).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(
+      screen.getByText(/uses the model from that conversation/i)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Generation model" })
+    ).toBeNull()
+    first.unmount()
+
+    renderSettings()
+    const reopened = await screen.findByRole("switch", {
+      name: "AI conversation titles",
+    })
+    expect(reopened).toBeChecked()
+    fireEvent.click(reopened)
+    expect(reopened).not.toBeChecked()
+  })
+
   it("mounts every section and wires each row's label to its control", async () => {
     renderSettings()
 
