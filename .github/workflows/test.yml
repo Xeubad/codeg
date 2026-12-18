@@ -4,7 +4,17 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "LICENSE*"
+      - "scripts/xeu/**"
   pull_request:
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "LICENSE*"
+      - "scripts/xeu/**"
   workflow_dispatch:
     inputs:
       macos_test_link:
@@ -42,11 +52,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed paths
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 2
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            frontend:
+              - 'src/**'
+              - 'e2e/**'
+              - 'public/**'
+              - 'browser-agent/**'
+              - 'patches/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig*.json'
+              - 'next.config.ts'
+              - 'vitest.config.ts'
+              - 'eslint.config.mjs'
+              - 'postcss.config.mjs'
+              - 'components.json'
+              - 'scripts/check-browser-agent.mjs'
+              - '.github/workflows/test.yml'
+            rust:
+              - 'src-tauri/**'
+              - 'scripts/test-superpowers-skill-layouts.sh'
+              - '.github/workflows/test.yml'
+
   frontend:
     name: Frontend (lint + vitest + build)
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true')
     # Frontend tests are OS-independent (jsdom + pure TS), keep on Linux
     # to save CI minutes.
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
@@ -89,6 +141,10 @@ jobs:
 
   rust:
     name: Rust ${{ matrix.mode }} on ${{ matrix.os }}
+    needs: changes
+    # Defer 10x macOS Clippy from PRs to main/workflow_dispatch (keeps Linux +
+    # Windows full test/clippy gates on every PR).
+    if: github.event_name == 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true')
     runs-on: ${{ matrix.os }}
     # Bound the Clippy-only macOS job separately from the optional link build.
     # The link step alone took nearly 3 hours in run 47529609734.
@@ -96,9 +152,9 @@ jobs:
       ${{ matrix.os == 'macos-latest' &&
           ((github.event_name == 'workflow_dispatch' && inputs.macos_test_link) && 300 || 120) || 360 }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-22.04", "windows-latest"]') || fromJSON('["ubuntu-22.04", "macos-latest", "windows-latest"]') }}
         mode: [desktop, server, cli]
         # macOS only runs the desktop cell; server and cli are covered by
         # the Linux and Windows cells.

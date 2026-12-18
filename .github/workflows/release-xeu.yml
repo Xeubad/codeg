@@ -28,9 +28,9 @@ on:
         description: "Benchmark runner (both build aarch64-apple-darwin)."
         type: choice
         options:
-          - macos-15-intel
           - macos-15
-        default: macos-15-intel
+          - macos-15-intel
+        default: macos-15
       benchmark_rust:
         description: "Benchmark Rust version (exact X.Y.Z); empty = stable."
         type: string
@@ -59,10 +59,12 @@ jobs:
   build-macos:
     name: Build macOS arm64
     if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.benchmark) }}
-    # Keep Intel cross-compilation as the default until the A/B is measured.
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
+    # Native Apple Silicon runner avoids x86_64->arm64 cross-compilation overhead;
+    # keep benchmark_runner=macos-15-intel available for A/B comparison.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 210
     env:
-      MACOS_RUNNER_LABEL: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
+      MACOS_RUNNER_LABEL: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
       BENCHMARK_COLD: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_cold }}
       MACOS_TIMING_HTML: src-tauri/target/cargo-timings/cargo-timing.html
     outputs:
@@ -281,6 +283,7 @@ jobs:
     name: Build Linux x86_64
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -465,6 +468,7 @@ jobs:
     name: Publish release
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: [build-macos, build-linux, verify-linux-deb]
+    timeout-minutes: 15
     permissions:
       contents: write
     runs-on: ubuntu-22.04
