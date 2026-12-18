@@ -26,6 +26,15 @@ env:
   # such a view in full against RAM + pagefile, and the tests and bins that
   # link codeg_lib each map their own view, in parallel.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Keep the desktop crate's lib, test harness and binaries from compiling
+  # concurrently on the 16 GB hosted runners. The previous parallel rustc
+  # processes exhausted the Windows commit limit and caused the Linux runner
+  # to lose contact while building the same targets.
+  CARGO_BUILD_JOBS: "1"
+  # CI builds are disposable. Disabling incremental compilation avoids keeping
+  # several large partial codegen artifacts alive while the matrix job links
+  # the test targets.
+  CARGO_INCREMENTAL: "0"
 
 concurrency:
   # Keep manual runs from canceling the automatic checks on the same ref.
