@@ -144,7 +144,7 @@ jobs:
     needs: changes
     # Defer 10x macOS Clippy from PRs to main/workflow_dispatch (keeps Linux +
     # Windows full test/clippy gates on every PR).
-    if: (github.event_name == 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true')) && (matrix.os != 'macos-latest' || github.event_name != 'pull_request')
+    if: github.event_name == 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true')
     runs-on: ${{ matrix.os }}
     # Bound the Clippy-only macOS job separately from the optional link build.
     # The link step alone took nearly 3 hours in run 47529609734.
@@ -154,7 +154,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-22.04", "windows-latest"]') || fromJSON('["ubuntu-22.04", "macos-latest", "windows-latest"]') }}
         mode: [desktop, server, cli]
         # macOS only runs the desktop cell; server and cli are covered by
         # the Linux and Windows cells.
