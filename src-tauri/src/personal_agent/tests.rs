@@ -18879,6 +18879,10 @@ async fn a_reply_names_the_memory_it_read() {
 #[tokio::test]
 async fn notes_go_before_an_automatic_compaction_and_the_compaction_follows() {
     let (engine, _tmp) = configured().await;
+    engine
+        .apply_settings(&[change("own.auto_compact_percent", json!(50))])
+        .await
+        .unwrap();
     let (seg, mut rx, state) = filled(&engine, "pa-28c", 75).await;
     let first = engine
         .send_owner_message("hello".into(), Vec::new(), None)
@@ -18964,6 +18968,10 @@ async fn notes_go_before_an_automatic_compaction_and_the_compaction_follows() {
 #[tokio::test]
 async fn the_owner_writing_cuts_the_notes_short_and_goes_first() {
     let (engine, _tmp) = configured().await;
+    engine
+        .apply_settings(&[change("own.auto_compact_percent", json!(50))])
+        .await
+        .unwrap();
     let (_seg, mut rx, state) = filled(&engine, "pa-28h", 75).await;
     engine
         .send_owner_message("hello".into(), Vec::new(), None)
@@ -19014,6 +19022,10 @@ async fn the_owner_writing_cuts_the_notes_short_and_goes_first() {
 #[tokio::test]
 async fn notes_that_run_too_long_are_stopped_and_the_compaction_goes_on() {
     let (engine, _tmp) = configured().await;
+    engine
+        .apply_settings(&[change("own.auto_compact_percent", json!(50))])
+        .await
+        .unwrap();
     let (_seg, mut rx, state) = filled(&engine, "pa-28d", 75).await;
     engine
         .set_flush_limit_for_test(std::time::Duration::from_millis(40))
@@ -19092,6 +19104,10 @@ async fn with_notes_off_or_after_an_overflow_it_compacts_at_once() {
     let (engine, _tmp) = configured().await;
     engine
         .apply_settings(&[change("prefs.flush", json!("off"))])
+        .await
+        .unwrap();
+    engine
+        .apply_settings(&[change("own.auto_compact_percent", json!(50))])
         .await
         .unwrap();
     let (_seg, mut rx, _state) = filled(&engine, "pa-28g", 75).await;

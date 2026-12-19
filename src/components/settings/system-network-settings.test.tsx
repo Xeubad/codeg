@@ -28,9 +28,11 @@ const subscribe = vi.fn(
   }
 )
 
+let desktopUpdater = false
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.16.0" }))
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call, subscribe }),
-  isDesktop: () => false,
+  isDesktop: () => desktopUpdater,
   isRemoteDesktopMode: () => false,
   getActiveRemoteConnectionId: () => null,
 }))
@@ -48,6 +50,7 @@ vi.mock("@/lib/api", () => ({
     endpointFile: "/data/cli/endpoint-1.json",
   })),
   setCliAccessEnabled: vi.fn(),
+  getCliToolStatus: vi.fn(async () => null),
   // The System page now embeds <BackupSettings/>, which subscribes to backup
   // progress on mount and imports the backup API surface; stub it all.
   listenBackupProgress: vi.fn(async () => () => {}),
@@ -77,10 +80,8 @@ vi.mock("sonner", () => ({
 // login items would ask the wrong machine — the regression a single flag
 // cannot catch. Both default to the web build (section hidden).
 //
-// The transport double above deliberately keeps its own `isDesktop` at false
-// whatever these say: `usesTauriUpdater()` reads it from there, and a true
-// would send the update provider into the Tauri updater plugin, which does not
-// exist under jsdom. Nothing in the section under test consults it.
+// Only the channel test enables the desktop transport. Launch-at-login
+// tests vary the shell independently of the update backend.
 let desktopShell = false
 let remoteWorkspace = false
 vi.mock("@/lib/platform", () => ({
@@ -147,6 +148,7 @@ beforeEach(() => {
   mockSetProxy.mockReset()
   mockGetAutostart.mockReset()
   mockSetAutostart.mockReset()
+  desktopUpdater = false
   desktopShell = false
   remoteWorkspace = false
   liveHandler = null
@@ -233,6 +235,7 @@ describe("SystemNetworkSettings — install the server can't write", () => {
 
     renderWithIntl()
 
+    expect(screen.queryByText("Update channel")).not.toBeInTheDocument()
     expect(await screen.findByText(UNWRITABLE_BIN_TEXT)).toBeVisible()
     expect(
       await screen.findByRole("button", { name: "View v0.17.0 release" })
@@ -816,4 +819,24 @@ describe("SystemNetworkSettings — proxy bypass hint in every locale", () => {
       expect(hint.split("localhost")).toHaveLength(2)
     }
   )
+})
+
+it("shows the desktop channel and locks it for a staged update", async () => {
+  desktopUpdater = true
+  mockGetProxy.mockResolvedValue({ enabled: false, proxy_url: null })
+  call.mockImplementation(async (endpoint: string) => {
+    if (endpoint === "app_update_state") return { seq: 1, status: "idle" }
+    if (endpoint === "check_desktop_update") {
+      return { currentVersion: "0.16.0", update: null }
+    }
+    throw new Error(`unexpected endpoint: ${endpoint}`)
+  })
+  renderWithIntl()
+  const channel = await screen.findByRole("combobox", {
+    name: "Update channel",
+  })
+  expect(channel).toHaveTextContent("Stable")
+  await waitFor(() => expect(channel).toBeEnabled())
+  act(() => liveHandler?.({ seq: 2, status: "ready_to_restart" }))
+  expect(channel).toBeDisabled()
 })

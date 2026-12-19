@@ -269,6 +269,10 @@ jobs:
         # --no-run because Tauri test binaries can hang or fail at load time.
         if: matrix.os != 'macos-latest' || (github.event_name == 'workflow_dispatch' && inputs.macos_test_link)
         working-directory: src-tauri
+        env:
+          # Debug PA dispatch futures can overflow libtest's default worker stack
+          # on Windows. Match the local test budget without changing app builds.
+          RUST_MIN_STACK: "8388608"
         run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.mode == 'desktop' && (matrix.os == 'macos-latest' || matrix.os == 'windows-latest')) && '--no-run' || '' }}
 
       - name: cargo clippy

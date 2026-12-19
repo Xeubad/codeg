@@ -489,6 +489,40 @@ export function SystemNetworkSettings() {
             {t("updateDescription")}
           </p>
 
+          {usesTauriUpdater() && (
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <p className="text-sm font-medium">{t("updateChannel")}</p>
+                <p className="text-xs text-muted-foreground leading-5">
+                  {t("updateChannelHint")}
+                </p>
+              </div>
+              <Select
+                value={update.channel}
+                disabled={!updateHydrated || isBusy || updateReady}
+                onValueChange={(value) => {
+                  if (value === "stable" || value === "preview")
+                    update.setChannel(value)
+                }}
+              >
+                <SelectTrigger
+                  aria-label={t("updateChannel")}
+                  className="w-full sm:w-40"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectItem value="stable">
+                    {t("updateChannelStable")}
+                  </SelectItem>
+                  <SelectItem value="preview">
+                    {t("updateChannelPreview")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           <div className="rounded-md border bg-muted/20 px-3 py-3 text-xs space-y-2">
             <div className="flex items-center justify-between gap-3">
               <p className="text-muted-foreground">
