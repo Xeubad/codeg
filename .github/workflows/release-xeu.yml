@@ -41,6 +41,7 @@ on:
   push:
     tags:
       - "v*-xeu*"
+      - "preview-v*-xeu*"
 
 permissions:
   contents: read
@@ -90,7 +91,7 @@ jobs:
             TAG="v${VERSION}"
           fi
 
-          if [[ "v${VERSION}" != "${TAG}" ]]; then
+          if [[ "$TAG" != "v${VERSION}" && "$TAG" != "preview-v${VERSION}" ]]; then
             echo "::error::Tag does not match app version v${VERSION} (src-tauri/tauri.conf.json)"
             exit 1
           fi
@@ -305,7 +306,7 @@ jobs:
         run: |
           EXPECTED="v${VERSION}"
           ACTUAL="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "tag" && "${ACTUAL}" != "${EXPECTED}" ]]; then
+          if [[ "$ACTUAL" != "$EXPECTED" && "$ACTUAL" != "preview-$EXPECTED" ]]; then
             echo "::error::Tag ${ACTUAL} does not match app version ${EXPECTED}"
             exit 1
           fi
@@ -486,7 +487,11 @@ jobs:
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           TAG="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$TAG" != "v${VERSION}" || "$TAG" != v*-xeu* || "$MACOS_VERSION" != "$VERSION" || "$LINUX_VERSION" != "$VERSION" ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xeu\.[0-9]+$ || ( "$TAG" != "v$VERSION" && "$TAG" != "preview-v$VERSION" ) ]]; then
+            echo '::error::Invalid channel tag or version'
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$MACOS_VERSION" != "$VERSION" || "$LINUX_VERSION" != "$VERSION" ]]; then
             echo '::error::Publishing requires a pushed fork release tag matching the app and both bundle versions'
             exit 1
           fi
@@ -585,10 +590,16 @@ jobs:
 
           # Unlike the upstream draft reuse, require explicit draft cleanup
           # after a failed upload so no stale or partial assets can survive.
-          gh release create "$TAG" dist/* \
+          channel_flags=(--prerelease=false)
+          title="codeg-xeu $VERSION"
+          if [[ "$TAG" == "preview-v$VERSION" ]]; then
+            channel_flags=(--prerelease --latest=false)
+            title="$title (Preview)"
+          fi
+          gh release create "$TAG" dist/* "${channel_flags[@]}" \
             --repo "$REPO" \
             --verify-tag --draft \
-            --title "codeg-xeu $VERSION" \
+            --title "$title" \
             --notes-file dist/release-notes.md
-          gh release edit "$TAG" --repo "$REPO" --draft=false
+          gh release edit "$TAG" --repo "$REPO" --draft=false "${channel_flags[@]}"
           echo "✓ release $TAG published with $(ls dist | wc -l | tr -d ' ') assets"
