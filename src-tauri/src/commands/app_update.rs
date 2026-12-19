@@ -21,11 +21,52 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tauri_plugin_updater::UpdaterExt;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::app_error::AppCommandError;
 use crate::update::state::{self as update_state, AppUpdateState, AppUpdateStateHandle};
 use crate::web::event_bridge::EventEmitter;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Stable,
+    Preview,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateCheck {
+    current_version: String,
+    update: Option<DesktopOffer>,
+}
+
+#[derive(Serialize)]
+struct DesktopOffer {
+    version: String,
+    body: String,
+    date: Option<String>,
+}
+
+#[tauri::command]
+pub async fn check_desktop_update(
+    app: tauri::AppHandle,
+    channel: UpdateChannel,
+) -> Result<DesktopUpdateCheck, AppCommandError> {
+    let update = resolve(&app, channel, Arc::new(AtomicBool::new(false)))
+        .await
+        .map_err(AppCommandError::task_execution_failed)?;
+    Ok(DesktopUpdateCheck {
+        current_version: app.package_info().version.to_string(),
+        update: update.map(|u| DesktopOffer {
+            version: u.version,
+            body: u.body.unwrap_or_default(),
+            date: u.raw_json["pub_date"].as_str().map(str::to_owned),
+        }),
+    })
+}
 
 /// Current update snapshot, for the renderer to re-sync on mount.
 #[tauri::command]
@@ -40,18 +81,29 @@ pub fn app_update_state(state: tauri::State<'_, AppUpdateStateHandle>) -> AppUpd
 pub async fn perform_app_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppUpdateStateHandle>,
+    channel: Option<UpdateChannel>,
+    expected_version: Option<String>,
 ) -> Result<AppUpdateState, AppCommandError> {
+    // A stale renderer must check again, never silently install today's latest.
+    let expected = expected_version
+        .filter(|v| Version::parse(v).is_ok())
+        .ok_or_else(|| AppCommandError::invalid_input("Missing or invalid expectedVersion"))?;
+    let channel = channel.unwrap_or(UpdateChannel::Stable);
     let handle = state.inner().clone();
     let emitter = EventEmitter::from_app(&app);
 
     let (started, snap) = update_state::try_begin(&handle, &emitter);
     if !started {
-        // A download is already in flight (or staged) — attach to it.
+        // Attaching never starts another download or changes its target.
+        if let Some(version) = &snap.version {
+            verify_expected(version, &expected).map_err(AppCommandError::invalid_input)?;
+        }
         return Ok(snap);
     }
 
     tauri::async_runtime::spawn(async move {
-        if let Err(message) = run_download(app, handle.clone(), emitter.clone()).await {
+        let result = run_download(app, handle.clone(), emitter.clone(), channel, expected).await;
+        if let Err(message) = result {
             update_state::set_error(&handle, &emitter, message);
         }
     });
@@ -95,6 +147,158 @@ fn staged_install() -> MutexGuard<'static, Option<StagedInstall>> {
     STAGED_INSTALL.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+const DOWNLOAD_ROOT: &str = "https://github.com/Xeubad/codeg/releases/download/";
+const RELEASES: &str = "https://api.github.com/repos/Xeubad/codeg/releases";
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    published_at: Option<String>,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+}
+
+impl Release {
+    fn preview(&self) -> Option<Version> {
+        if self.draft
+            || !self.prerelease
+            || self.published_at.is_none()
+            || !self.assets.iter().any(|a| a.name == "latest.json")
+        {
+            return None;
+        }
+        let v = Version::parse(self.tag_name.strip_prefix("preview-v")?).ok()?;
+        let n = v.pre.as_str().strip_prefix("xeu.")?;
+        (v.build.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(v)
+    }
+}
+
+async fn latest_preview() -> Result<Option<Version>, reqwest::Error> {
+    let client = reqwest::Client::builder()
+        .user_agent("codeg-xeu-desktop-updater")
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut latest = None;
+    // GitHub orders releases by creation time, not version. Never follow a
+    // server-supplied pagination or asset URL.
+    for page in 1u32.. {
+        let releases = client
+            .get(RELEASES)
+            .query(&[("per_page", 100), ("page", page)])
+            .header("Cache-Control", "no-cache")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<Release>>()
+            .await?;
+        latest = latest.max(releases.iter().filter_map(Release::preview).max());
+        if releases.len() < 100 {
+            break;
+        }
+    }
+    Ok(latest)
+}
+
+fn verify_expected(actual: &str, expected: &str) -> Result<(), String> {
+    if actual != expected {
+        return Err(format!(
+            "Update changed: expected {expected}, found {actual}"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_manifest(version: &str, url: &str, preview: Option<&Version>) -> Result<(), String> {
+    let prefix = if let Some(tag) = preview {
+        verify_expected(version, &tag.to_string())?;
+        "preview-v"
+    } else {
+        "v"
+    };
+    let root = format!("{DOWNLOAD_ROOT}{prefix}{version}/");
+    if !url
+        .strip_prefix(&root)
+        .is_some_and(|asset| !asset.is_empty() && !asset.contains(['/', '?', '#', '%']))
+    {
+        return Err("Unexpected update package URL".into());
+    }
+    Ok(())
+}
+
+fn newer(candidate: &Version, current: &Version) -> bool {
+    candidate.cmp_precedence(current).is_gt()
+}
+
+type Candidate<T> = Result<Option<(Version, T)>, String>;
+
+fn choose<T>(stable: Candidate<T>, preview: Candidate<T>) -> Candidate<T> {
+    match (stable, preview) {
+        (Ok(Some(s)), Ok(Some(p))) => Ok(Some(if newer(&p.0, &s.0) { p } else { s })),
+        // A verified update is useful even when the other source failed.
+        // Only two successful empty checks can mean "up to date".
+        (Ok(Some(u)), _) | (_, Ok(Some(u))) => Ok(Some(u)),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(None), Ok(None)) => Ok(None),
+    }
+}
+
+async fn resolve(
+    app: &tauri::AppHandle,
+    channel: UpdateChannel,
+    quit: Arc<AtomicBool>,
+) -> Result<Option<Update>, String> {
+    let stable = check_source(app, quit.clone(), UpdateChannel::Stable);
+    let selected = match channel {
+        UpdateChannel::Stable => stable.await,
+        UpdateChannel::Preview => {
+            let (s, p) = tokio::join!(stable, check_source(app, quit, UpdateChannel::Preview));
+            choose(s, p)
+        }
+    }?;
+    Ok(selected.map(|(_, update)| update))
+}
+
+async fn check_source(
+    app: &tauri::AppHandle,
+    quit: Arc<AtomicBool>,
+    channel: UpdateChannel,
+) -> Candidate<Update> {
+    // Bound each complete source independently, not the package transfer.
+    tokio::time::timeout(CHECK_TIMEOUT, async {
+        let current = &app.package_info().version;
+        let preview = match channel {
+            UpdateChannel::Stable => None,
+            UpdateChannel::Preview => match latest_preview().await.map_err(|e| e.to_string())? {
+                Some(v) if newer(&v, current) => Some(v),
+                _ => return Ok(None),
+            },
+        };
+        let updater = updater(app, quit, preview.as_ref()).map_err(|e| e.to_string())?;
+        let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+            return if preview.is_some() {
+                Err("Preview tag has no matching latest.json update".into())
+            } else {
+                Ok(None)
+            };
+        };
+        validate_manifest(
+            &update.version,
+            update.download_url.as_str(),
+            preview.as_ref(),
+        )?;
+        let version = Version::parse(&update.version).map_err(|e| e.to_string())?;
+        Ok(Some((version, update)))
+    })
+    .await
+    .map_err(|_| "Update check timed out".to_string())?
+}
+
 /// `app.updater()`, except that the app quits properly before a Windows
 /// installer takes over.
 ///
@@ -110,9 +314,16 @@ fn staged_install() -> MutexGuard<'static, Option<StagedInstall>> {
 fn updater(
     app: &tauri::AppHandle,
     quit: Arc<AtomicBool>,
+    preview: Option<&Version>,
 ) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
     let quitting = app.clone();
-    app.updater_builder()
+    let mut builder = app.updater_builder().header("Cache-Control", "no-cache")?;
+    if let Some(version) = preview {
+        let endpoint = format!("{DOWNLOAD_ROOT}preview-v{version}/latest.json");
+        builder = builder.endpoints(vec![endpoint.parse()?])?;
+    }
+    builder
+        .version_comparator(|current, remote| newer(&remote.version, &current))
         .on_before_exit(move || {
             quit.store(true, Ordering::SeqCst);
             // `install` runs on a blocking thread (see `install_and_quit`),
@@ -132,18 +343,14 @@ async fn run_download(
     app: tauri::AppHandle,
     handle: AppUpdateStateHandle,
     emitter: EventEmitter,
+    channel: UpdateChannel,
+    expected: String,
 ) -> Result<(), String> {
     let quit = Arc::new(AtomicBool::new(false));
-    let updater = updater(&app, quit.clone()).map_err(|e| e.to_string())?;
-    let update = tokio::time::timeout(CHECK_TIMEOUT, updater.check())
-        .await
-        // "timed out" is what the frontend's `normalizeAppUpdateError` keys on
-        // to report this as a network problem rather than a generic failure.
-        .map_err(|_| "Update check timed out".to_string())?
-        .map_err(|e| e.to_string())?
-        // The renderer only enables the button when a check found an update,
-        // but a release could vanish between check and click.
+    let update = resolve(&app, channel, quit.clone())
+        .await?
         .ok_or_else(|| "No update available".to_string())?;
+    verify_expected(&update.version, &expected)?;
     let version = update.version.clone();
 
     let pe = Arc::new(update_state::ProgressEmitter::new(
@@ -276,4 +483,105 @@ async fn install_and_quit(
     tracing::error!("[update] the update could not be installed: {message}");
     update_state::set_error(&handle, &emitter, message.clone());
     Err(AppCommandError::task_execution_failed(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    fn release(tag: &str) -> Release {
+        serde_json::from_value(serde_json::json!({
+            "tag_name": tag, "draft": false, "prerelease": true,
+            "published_at": "2026-12-19T00:00:00Z",
+            "assets": [{"name": "latest.json", "browser_download_url": "https://invalid.test"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_published_preview_manifests_with_canonical_tags_qualify() {
+        let tag = "preview-v0.52.0-xeu.5";
+        assert_eq!(release(tag).preview(), Some(version("0.52.0-xeu.5")));
+        for tag in [
+            "v0.52.0-xeu.5",
+            "preview-v0.52-xeu.5",
+            "preview-v0.52.0-beta-xeu.5",
+            "preview-v0.52.0-xeu.05",
+            "preview-v0.52.0-xeu.5.1",
+            "preview-v0.52.0-xeu.5+build",
+            "preview-v0.52.0-xeu.5/other",
+        ] {
+            assert_eq!(release(tag).preview(), None, "{tag}");
+        }
+        let mut r = release(tag);
+        r.draft = true;
+        assert_eq!(r.preview(), None);
+        r.draft = false;
+        r.prerelease = false;
+        assert_eq!(r.preview(), None);
+        r.prerelease = true;
+        r.assets.clear();
+        assert_eq!(r.preview(), None);
+        let mut r = release(tag);
+        r.published_at = None;
+        assert_eq!(r.preview(), None);
+    }
+
+    #[test]
+    fn preview_prefers_highest_semver_and_stable_on_ties() {
+        let stable = || Ok(Some((version("0.52.0-xeu.9"), "stable")));
+        let preview = |v| Ok(Some((version(v), "preview")));
+        for (v, winner) in [
+            ("0.52.0-xeu.10", "preview"),
+            ("0.52.0-xeu.9", "stable"),
+            ("0.51.9-xeu.99", "stable"),
+        ] {
+            assert_eq!(choose(stable(), preview(v)).unwrap().unwrap().1, winner);
+        }
+        assert_eq!(choose(stable(), Ok(None)).unwrap().unwrap().1, "stable");
+        assert!(choose::<()>(Ok(None), Ok(None)).unwrap().is_none());
+        assert!(choose::<()>(Ok(None), Err("offline".into())).is_err());
+        assert!(choose::<()>(Err("offline".into()), Ok(None)).is_err());
+        assert!(choose(stable(), Err("timeout".into())).unwrap().is_some());
+    }
+
+    #[test]
+    fn never_downgrades_or_updates_for_build_metadata_alone() {
+        let current = version("0.52.0-xeu.10");
+        assert!(!newer(&version("0.52.0-xeu.9"), &current));
+        assert!(!newer(&current, &current));
+        assert!(!newer(&version("0.52.0-xeu.10+build"), &current));
+        assert!(newer(&version("0.52.0"), &current));
+    }
+
+    #[test]
+    fn desktop_contract_is_camel_case_and_rejects_custom_channels() {
+        assert!(serde_json::from_str::<UpdateChannel>(r#""https://invalid.test""#).is_err());
+        let check = DesktopUpdateCheck {
+            current_version: "1.0.0".into(),
+            update: None,
+        };
+        assert_eq!(
+            serde_json::to_value(check).unwrap(),
+            serde_json::json!({"currentVersion": "1.0.0", "update": null})
+        );
+    }
+
+    #[test]
+    fn rejects_stale_offers_and_foreign_or_mismatched_packages() {
+        let v = "0.52.0-xeu.5";
+        let url = format!("{DOWNLOAD_ROOT}preview-v{v}/codeg.deb");
+        assert!(validate_manifest(v, &url, Some(&version(v))).is_ok());
+        assert!(validate_manifest(v, &url, Some(&version("0.52.0-xeu.6"))).is_err());
+        assert!(validate_manifest(v, &url, None).is_err());
+        assert!(validate_manifest(v, "https://invalid.test/app", None).is_err());
+        assert!(validate_manifest(v, &format!("{DOWNLOAD_ROOT}v{v}/app"), None).is_ok());
+        assert!(verify_expected(v, v).is_ok());
+        assert!(verify_expected(v, "0.52.0-xeu.6").is_err());
+        assert!(verify_expected(v, "").is_err());
+    }
 }

@@ -67,9 +67,11 @@ const onReconnect = vi.fn((cb: () => void) => {
   }
 })
 
+let desktop = false
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.21.7" }))
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call, subscribe, onReconnect }),
-  isDesktop: () => false,
+  isDesktop: () => desktop,
   isRemoteDesktopMode: () => false,
   getActiveRemoteConnectionId: () => null,
 }))
@@ -99,6 +101,7 @@ const makeTree = () => (
 const text = () => screen.getByTestId("status").textContent
 
 beforeEach(() => {
+  desktop = false
   call.mockClear()
   subscribe.mockClear()
   onReconnect.mockClear()
@@ -1280,4 +1283,84 @@ describe("UpdateProvider — cross-window dismissal", () => {
     // is loud again (status-bar-update.tsx compares the two).
     expect(screen.getByTestId("dismissed").textContent).toBe("0.21.9")
   })
+})
+
+describe("desktop update channels", () => {
+  beforeEach(() => {
+    desktop = true
+    callImpl = async (endpoint) =>
+      endpoint === "check_desktop_update" ? checkResult() : snapshot
+  })
+
+  it("invalidates offers and pins installs despite a late stable reply", async () => {
+    localStorage.setItem(
+      LAST_CHECK_KEY,
+      JSON.stringify({
+        at: Date.now(),
+        currentVersion: "0.21.7",
+        info: { version: "0.21.8" },
+      })
+    )
+    const view = render(availabilityTree())
+    await waitFor(() => expect(ctx?.hydrated).toBe(true))
+    expect(ctx?.channel).toBe("stable")
+    expect(ctx?.available?.version).toBe("0.21.8")
+    let finish!: (value: unknown) => void
+    checkResult = () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = ctx!.checkNow()
+    })
+    checkResult = () => ({
+      currentVersion: "0.21.7",
+      update: { version: "0.22.0-beta.1" },
+    })
+    act(() => ctx!.setChannel("preview"))
+    expect(localStorage.getItem(LAST_CHECK_KEY)).toBeNull()
+    expect(ctx?.available).toBeNull()
+    await waitFor(() => expect(ctx?.available?.version).toBe("0.22.0-beta.1"))
+    await act(async () => {
+      finish({ currentVersion: "0.21.7", update: null })
+      await pending
+    })
+    await act(async () => ctx!.startUpdate())
+    expect(call).toHaveBeenCalledWith("perform_app_update", {
+      channel: "preview",
+      expectedVersion: "0.22.0-beta.1",
+    })
+    view.unmount()
+    render(availabilityTree())
+    await waitFor(() => expect(ctx?.hydrated).toBe(true))
+    expect(ctx?.channel).toBe("preview")
+    expect(ctx?.available?.version).toBe("0.22.0-beta.1")
+  })
+
+  it("rechecks when a sibling changes channel", async () => {
+    render(availabilityTree())
+    await waitFor(() => expect(ctx?.hydrated).toBe(true))
+    const key = "codeg.updateChannel"
+    localStorage.setItem(key, "preview")
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key }))
+    })
+    expect(ctx?.channel).toBe("preview")
+    expect(call).toHaveBeenCalledWith("check_desktop_update", {
+      channel: "preview",
+    })
+  })
+
+  it.each(["downloading", "installing", "ready_to_restart"] as const)(
+    "blocks switching while %s",
+    async (status) => {
+      snapshot = { seq: 1, status }
+      render(availabilityTree())
+      await waitFor(() => expect(ctx?.state.status).toBe(status))
+      act(() => ctx!.setChannel("preview"))
+      expect(ctx?.channel).toBe("stable")
+      expect(localStorage.getItem("codeg.updateChannel")).toBeNull()
+    }
+  )
 })

@@ -13,6 +13,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   type AppUpdateInfo,
+  type UpdateChannel,
   type AppUpdateState,
   beginOwnServerRestart,
   checkAppUpdateInfo,
@@ -33,6 +34,9 @@ import {
 } from "@/lib/updater"
 import {
   type CachedUpdateCheck,
+  CHANNEL_KEY,
+  readUpdateChannel,
+  writeUpdateChannel,
   clearLastCheck,
   dismissedVersionStorageKey,
   lastCheckStorageKey,
@@ -81,6 +85,8 @@ function isAppUpdateState(x: unknown): x is AppUpdateState {
 }
 
 export interface UpdateContextValue {
+  channel: UpdateChannel
+  setChannel: (next: UpdateChannel) => void
   /** Backend-owned lifecycle. The single source of truth, re-synced on mount
    * so it survives navigation and reloads. */
   state: AppUpdateState
@@ -194,6 +200,11 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false)
 
   // ─── Availability ───────────────────────────────────────────────────────
+  const [channel, setSelectedChannel] = useState<UpdateChannel>("stable")
+  const channelRef = useRef<UpdateChannel>("stable")
+  const checkEpoch = useRef(0)
+  const startingRef = useRef(false)
+  const [starting, setStarting] = useState(false)
   const [available, setAvailable] = useState<AppUpdateInfo | null>(null)
   const [currentVersion, setCurrentVersion] = useState("")
   const [checking, setChecking] = useState(false)
@@ -275,7 +286,13 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only storage read after mount (static-export hydration)
     syncDismissed()
-    const last = readLastCheck()
+    if (usesTauriUpdater()) {
+      channelRef.current = readUpdateChannel()
+      setSelectedChannel(channelRef.current)
+    }
+    const last = readLastCheck(
+      usesTauriUpdater() ? channelRef.current : undefined
+    )
     if (last) adoptCached(last)
   }, [adoptCached, syncDismissed])
 
@@ -302,7 +319,9 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       // offer — a loud badge showing the old version number and old release
       // notes until its next check. Re-reading both keeps them in step
       // whichever event arrives first.
-      const last = readLastCheck()
+      const last = readLastCheck(
+        usesTauriUpdater() ? channelRef.current : undefined
+      )
       if (last) adoptCached(last)
       else syncDismissed()
     }
@@ -333,6 +352,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     if (!isAppUpdateState(next)) return
     if (next.seq < latestSeqRef.current) return
     latestSeqRef.current = next.seq
+    stateRef.current = next
     setState(next)
     setHydrated(true)
   }, [])
@@ -424,6 +444,12 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
 
   const runCheck = useCallback(
     async (silent: boolean) => {
+      const epoch = checkEpoch.current
+      const selected = channelRef.current
+      const current = () =>
+        mountedRef.current &&
+        epoch === checkEpoch.current &&
+        (!usesTauriUpdater() || selected === readUpdateChannel())
       setChecking(true)
       try {
         // Read what would block installing an update before asking whether
@@ -433,9 +459,9 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         // running could no longer discard that answer. The status refresh
         // stays the verdict's only writer.
         await refreshLocalStatusRef.current().catch(() => {})
-        if (!mountedRef.current) return
-        const result = await checkAppUpdateInfo()
-        if (!mountedRef.current) return
+        if (!current()) return
+        const result = await checkAppUpdateInfo(selected)
+        if (!current()) return
         setCurrentVersion(result.currentVersion)
         setAvailable(result.update)
         setSelfUpdateSupported(result.selfUpdateSupported ?? false)
@@ -446,6 +472,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
 
         const now = Date.now()
         writeLastCheck({
+          channel: usesTauriUpdater() ? selected : undefined,
           at: now,
           currentVersion: result.currentVersion,
           info: result.update,
@@ -464,7 +491,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         })
       } catch (err) {
         const { rawMessage } = normalizeAppUpdateError(err)
-        if (mountedRef.current) setCheckError(rawMessage)
+        if (!current()) return
+        setCheckError(rawMessage)
         if (!silent) {
           const reason = describeAppUpdateError(err, "check")
           toast.error(
@@ -475,7 +503,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         }
         console.error("[Update] check failed:", err)
       } finally {
-        if (mountedRef.current) setChecking(false)
+        if (current()) setChecking(false)
       }
     },
     [t]
@@ -486,7 +514,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       const existing = inFlightCheckRef.current
       if (existing) return existing
       const p = runCheck(opts?.silent ?? true).finally(() => {
-        inFlightCheckRef.current = null
+        if (inFlightCheckRef.current === p) inFlightCheckRef.current = null
       })
       inFlightCheckRef.current = p
       return p
@@ -519,7 +547,9 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
    * sideways installs, with no need for a semver comparator.
    */
   const discardStaleAvailability = useCallback((running: string) => {
-    const cached = readLastCheck()
+    const cached = readLastCheck(
+      usesTauriUpdater() ? channelRef.current : undefined
+    )
     const cacheStale =
       !!cached?.currentVersion && cached.currentVersion !== running
     const memoryStale =
@@ -672,6 +702,58 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   // does NOT record a completion time, so recovery isn't blocked for 6h) can't
   // be re-fired on every tab focus.
   const lastAttemptRef = useRef(0)
+  const switchChannel = useCallback(
+    (next: UpdateChannel, persist: boolean) => {
+      if (!usesTauriUpdater() || next === channelRef.current) return
+      const status = stateRef.current.status
+      if (
+        !hydrated ||
+        startingRef.current ||
+        (status !== "idle" && status !== "error")
+      )
+        return
+      if (persist) {
+        if (!writeUpdateChannel(next)) return
+        clearLastCheck()
+        writeDismissedVersion(null)
+      }
+      // Invalidate even a stable → preview → stable round trip. An older
+      // promise must neither publish its answer nor release the new guard.
+      checkEpoch.current++
+      inFlightCheckRef.current = null
+      channelRef.current = next
+      setSelectedChannel(next)
+      appliedAtRef.current = 0
+      appliedOfferRef.current = null
+      appliedBaselineRef.current = null
+      setAvailable(null)
+      setDismissedVersion(null)
+      setCheckError(null)
+      setLastCheckedAt(null)
+      lastAttemptRef.current = Date.now()
+      void checkNowRef.current({ silent: true })
+    },
+    [hydrated]
+  )
+  const setChannel = useCallback(
+    (next: UpdateChannel) => switchChannel(next, true),
+    [switchChannel]
+  )
+
+  useEffect(() => {
+    if (!usesTauriUpdater() || !hydrated || starting) return
+    const sync = () => switchChannel(readUpdateChannel(), false)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === CHANNEL_KEY || event.key === null) sync()
+    }
+    sync()
+    window.addEventListener("storage", onStorage)
+    window.addEventListener("focus", sync)
+    return () => {
+      window.removeEventListener("storage", onStorage)
+      window.removeEventListener("focus", sync)
+    }
+  }, [hydrated, starting, state.status, switchChannel])
 
   const dismissAvailable = useCallback(() => {
     if (!available) return
@@ -688,7 +770,9 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       // newer answer BEFORE deciding whether to fetch: it is what suppresses
       // our own request, so skipping without taking it would leave this window
       // badge-less for the rest of the interval even though an update is out.
-      const last = readLastCheck()
+      const last = readLastCheck(
+        usesTauriUpdater() ? channelRef.current : undefined
+      )
       if (last) adoptCached(last)
       // Background tab: skip. `visibilitychange` re-runs this when it returns.
       if (typeof document !== "undefined" && document.hidden) return
@@ -719,8 +803,20 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   // ─── Actions ────────────────────────────────────────────────────────────
 
   const startUpdate = useCallback(async () => {
+    const desktop = usesTauriUpdater()
+    if (desktop) {
+      if (
+        startingRef.current ||
+        channel !== channelRef.current ||
+        channel !== readUpdateChannel()
+      )
+        return
+      if (!available?.version) return checkNow({ silent: false })
+      startingRef.current = true
+      setStarting(true)
+    }
     try {
-      const snap = await startAppUpdate()
+      const snap = await startAppUpdate(channel, available?.version)
       applyState(snap)
     } catch (err) {
       // The detached backend task reports its own failures via the state
@@ -729,8 +825,13 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       const { rawMessage } = normalizeAppUpdateError(err)
       toast.error(t("installFailed", { message: rawMessage }))
       console.error("[Update] start failed:", err)
+    } finally {
+      if (desktop) {
+        startingRef.current = false
+        setStarting(false)
+      }
     }
-  }, [applyState, t])
+  }, [applyState, available, channel, checkNow, t])
 
   const restart = useCallback(async () => {
     setIsRestarting(true)
@@ -921,6 +1022,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const isUpdating =
     state.status === "downloading" || state.status === "installing"
   const isBusy =
+    starting ||
     isUpdating ||
     isRollingBack ||
     isRestarting ||
@@ -938,6 +1040,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<UpdateContextValue>(
     () => ({
       state,
+      channel,
+      setChannel,
       isUpdating,
       restartCountdown,
       isRollingBack,
@@ -965,6 +1069,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       state,
+      channel,
+      setChannel,
       isUpdating,
       restartCountdown,
       isRollingBack,

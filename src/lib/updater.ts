@@ -11,9 +11,7 @@ export function usesTauriUpdater(): boolean {
   return isDesktop() && !isRemoteDesktopMode()
 }
 
-// All updater imports are dynamic to avoid crashing in non-Tauri browsers.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Update = any
+export type UpdateChannel = "stable" | "preview"
 
 export type ServerUpdateCapability = "supervised" | "reexec"
 
@@ -128,7 +126,18 @@ export function subscribeAppUpdateState(
  * current snapshot; progress arrives via {@link subscribeAppUpdateState}. The
  * download runs detached in the backend, so it is not bound to this call's
  * lifetime. */
-export function startAppUpdate(): Promise<AppUpdateState> {
+export function startAppUpdate(
+  channel: UpdateChannel,
+  expectedVersion?: string | null
+): Promise<AppUpdateState> {
+  if (usesTauriUpdater()) {
+    if (!expectedVersion)
+      return Promise.reject(new Error("Missing update version"))
+    return getTransport().call<AppUpdateState>("perform_app_update", {
+      channel,
+      expectedVersion,
+    })
+  }
   return getTransport().call<AppUpdateState>("perform_app_update")
 }
 
@@ -296,65 +305,32 @@ export async function getCurrentAppVersion(): Promise<string> {
   }
 }
 
-/**
- * Bound on the manifest fetch. `tauri-plugin-updater` defaults to NO timeout,
- * so a black-holed network (dropped packets, captive portal, no RST) would
- * leave `check()` pending forever — and with it the caller's in-flight guard,
- * killing update checks for the rest of the session. Matches the standalone
- * server's own manifest budget (8s connect + 15s total in
- * `src-tauri/src/update/version.rs`), so every runtime fails in about the same
- * time. The server and remote-desktop paths are already bounded by their
- * transports (60s / 30s).
- */
+// Tauri IPC has no timeout. A hung command must not hold the provider's
+// single-flight guard indefinitely. Rust owns all updater resources.
 const MANIFEST_TIMEOUT_MS = 15_000
 
-/**
- * Ask the release source whether a newer version exists, normalized to plain
- * data across both runtimes.
- *
- * Desktop goes through `tauri-plugin-updater`, whose `check()` resolves to a
- * resource-backed `Update` handle. We copy the three fields we render and
- * release the handle immediately — nothing downstream needs it (the actual
- * download runs in Rust via `perform_app_update`, which re-checks itself), so
- * holding it would only leak an entry in Tauri's resource table on every
- * periodic check.
- *
- * Server/remote hits `check_app_update`, which already answers in this shape.
- */
-export async function checkAppUpdateInfo(): Promise<AppUpdateCheckResult> {
+export async function checkAppUpdateInfo(
+  channel: UpdateChannel = "stable"
+): Promise<AppUpdateCheckResult> {
   if (!usesTauriUpdater()) {
     return getTransport().call<AppUpdateCheckResult>("check_app_update")
   }
-  const { getVersion } = await import("@tauri-apps/api/app")
-  const { check } = await import("@tauri-apps/plugin-updater")
-  const [currentVersion, update] = await Promise.all([
-    getVersion(),
-    check({ timeout: MANIFEST_TIMEOUT_MS }),
-  ])
-  if (!update) return { currentVersion, update: null }
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return {
-      currentVersion,
-      update: {
-        version: update.version,
-        body: update.body ?? "",
-        date: update.date ?? null,
-      },
-    }
+    return await Promise.race([
+      getTransport().call<AppUpdateCheckResult>("check_desktop_update", {
+        channel,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Update check timeout")),
+          MANIFEST_TIMEOUT_MS
+        )
+      }),
+    ])
   } finally {
-    // Best-effort: a failed close costs one resource-table slot, never the
-    // check result the caller is waiting on.
-    try {
-      await closeUpdateHandle(update)
-    } catch (err) {
-      console.error("[Update] release updater resource failed:", err)
-    }
+    clearTimeout(timer)
   }
-}
-
-async function closeUpdateHandle(update: NonNullable<Update>): Promise<void> {
-  if (typeof update?.close !== "function") return
-  await update.close()
 }
 
 /**

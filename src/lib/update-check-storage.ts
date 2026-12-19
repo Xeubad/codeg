@@ -1,7 +1,7 @@
 "use client"
 
 import { getActiveRemoteConnectionId } from "@/lib/transport"
-import type { AppUpdateInfo } from "@/lib/updater"
+import type { AppUpdateInfo, UpdateChannel } from "@/lib/updater"
 
 /**
  * Persistence for the *availability* half of the update flow (is a newer
@@ -28,7 +28,29 @@ import type { AppUpdateInfo } from "@/lib/updater"
 const LAST_CHECK_KEY = "codeg.updateCheck.last"
 const DISMISSED_VERSION_KEY = "codeg.updateCheck.dismissedVersion"
 
+export const CHANNEL_KEY = "codeg.updateChannel"
+
+export function readUpdateChannel(): UpdateChannel {
+  try {
+    return localStorage.getItem(CHANNEL_KEY) === "preview"
+      ? "preview"
+      : "stable"
+  } catch {
+    return "stable"
+  }
+}
+
+export function writeUpdateChannel(channel: UpdateChannel): boolean {
+  try {
+    localStorage.setItem(CHANNEL_KEY, channel)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface CachedUpdateCheck {
+  channel?: UpdateChannel
   /** Epoch ms when the check completed. */
   at: number
   currentVersion: string
@@ -47,7 +69,9 @@ export function lastCheckStorageKey(): string {
   return scoped(LAST_CHECK_KEY)
 }
 
-export function readLastCheck(): CachedUpdateCheck | null {
+export function readLastCheck(
+  channel?: UpdateChannel
+): CachedUpdateCheck | null {
   if (typeof window === "undefined") return null
   try {
     const raw = localStorage.getItem(scoped(LAST_CHECK_KEY))
@@ -55,6 +79,8 @@ export function readLastCheck(): CachedUpdateCheck | null {
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== "object") return null
     const c = parsed as Record<string, unknown>
+    // Entries predating channel selection were stable-only.
+    if (channel && (c.channel ?? "stable") !== channel) return null
     // Reject NaN and nonsense (e.g. written while the clock was wrong): a bad
     // timestamp must not permanently suppress checks.
     if (typeof c.at !== "number" || !Number.isFinite(c.at) || c.at <= 0) {

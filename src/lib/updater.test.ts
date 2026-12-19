@@ -4,11 +4,12 @@ const call = vi.fn()
 // Flipped per-test so the desktop (Tauri plugin) branch of the updater can be
 // exercised alongside the server one.
 let desktop = false
+let remote = false
 
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call }),
   isDesktop: () => desktop,
-  isRemoteDesktopMode: () => false,
+  isRemoteDesktopMode: () => remote,
   getActiveRemoteConnectionId: () => null,
 }))
 
@@ -33,6 +34,7 @@ import {
   isOwnServerRestartRunning,
   normalizeAppUpdateError,
   readServerVersionStrict,
+  startAppUpdate,
   subscribeOwnServerRestart,
   waitForServerHealthy,
 } from "@/lib/updater"
@@ -245,6 +247,7 @@ describe("waitForServerHealthy", () => {
 describe("checkAppUpdateInfo", () => {
   beforeEach(() => {
     call.mockReset()
+    remote = false
     tauriCheck.mockReset()
     tauriGetVersion.mockClear()
     desktop = false
@@ -273,67 +276,65 @@ describe("checkAppUpdateInfo", () => {
     expect(result.liveProgress).toBe(true)
   })
 
-  it("copies the desktop release fields and releases the updater handle", async () => {
-    // The Tauri `Update` is a resource handle. Since the download is driven in
-    // Rust (which re-checks on its own), holding it would leak an entry in the
-    // resource table on every periodic check.
+  it("receives plain desktop release data without acquiring a plugin handle", async () => {
     desktop = true
-    const close = vi.fn(async () => {})
-    tauriCheck.mockResolvedValueOnce({
-      version: "0.21.9",
-      body: "fixes",
-      date: "2026-07-24",
-      close,
-    })
-
-    const result = await checkAppUpdateInfo()
-    expect(result).toEqual({
+    const answer = {
       currentVersion: "0.21.8",
       update: { version: "0.21.9", body: "fixes", date: "2026-07-24" },
-    })
-    expect(close).toHaveBeenCalledTimes(1)
-    // Never reaches the server endpoint in desktop mode.
-    expect(call).not.toHaveBeenCalled()
+    }
+    call.mockResolvedValueOnce(answer)
+    expect(await checkAppUpdateInfo()).toEqual(answer)
+    expect(call.mock.calls).toEqual([
+      ["check_desktop_update", { channel: "stable" }],
+    ])
+    expect(tauriCheck).not.toHaveBeenCalled()
   })
 
-  it("reports no update (and closes nothing) when desktop is up to date", async () => {
+  it("accepts a preview check with no newer release", async () => {
     desktop = true
-    tauriCheck.mockResolvedValueOnce(null)
-
-    const result = await checkAppUpdateInfo()
-    expect(result).toEqual({ currentVersion: "0.21.8", update: null })
+    call.mockResolvedValueOnce({ currentVersion: "0.21.8", update: null })
+    expect(await checkAppUpdateInfo("preview")).toEqual({
+      currentVersion: "0.21.8",
+      update: null,
+    })
+    expect(call).toHaveBeenCalledWith("check_desktop_update", {
+      channel: "preview",
+    })
   })
 
-  it("still releases the handle when reading its fields throws", async () => {
+  it("never acquires plugin resources even on IPC failure", async () => {
     desktop = true
-    const close = vi.fn(async () => {})
-    tauriCheck.mockResolvedValueOnce({
-      get version(): string {
-        throw new Error("resource gone")
-      },
-      close,
-    })
-
+    call.mockRejectedValueOnce(new Error("resource gone"))
     await expect(checkAppUpdateInfo()).rejects.toThrow("resource gone")
-    expect(close).toHaveBeenCalledTimes(1)
+    expect(tauriCheck).not.toHaveBeenCalled()
   })
 
-  it("bounds the desktop manifest fetch so a black-holed network can't hang it", async () => {
-    // tauri-plugin-updater applies no timeout of its own; without an explicit
-    // one a dropped-packet network leaves check() pending forever, and with it
-    // the provider's in-flight guard — killing checks for the whole session.
+  it("bounds a hung desktop manifest request", async () => {
     desktop = true
-    tauriCheck.mockResolvedValueOnce(null)
+    vi.useFakeTimers()
+    try {
+      call.mockReturnValueOnce(new Promise(() => {}))
+      const failed = expect(checkAppUpdateInfo()).rejects.toThrow(/timeout/i)
+      await vi.advanceTimersByTimeAsync(15_000)
+      await failed
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
-    await checkAppUpdateInfo()
-
-    const opts = tauriCheck.mock.calls[0]?.[0] as { timeout?: number }
-    expect(opts?.timeout).toBeGreaterThan(0)
+  it("keeps the server protocol in remote desktop windows", async () => {
+    desktop = remote = true
+    await checkAppUpdateInfo("preview")
+    await startAppUpdate("preview", "0.21.9")
+    expect(call.mock.calls).toEqual([
+      ["check_app_update"],
+      ["perform_app_update"],
+    ])
   })
 
   it("propagates a failed check so the caller can classify it", async () => {
     desktop = true
-    tauriCheck.mockRejectedValueOnce(new Error("error sending request for url"))
+    call.mockRejectedValueOnce(new Error("error sending request for url"))
 
     await expect(checkAppUpdateInfo()).rejects.toThrow()
   })

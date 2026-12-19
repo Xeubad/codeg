@@ -44,6 +44,8 @@ function makeCtx(overrides: Partial<UpdateContextValue>): UpdateContextValue {
   const state: AppUpdateState = overrides.state ?? { seq: 1, status: "idle" }
   return {
     state,
+    channel: "stable",
+    setChannel: vi.fn(),
     isUpdating: state.status === "downloading" || state.status === "installing",
     restartCountdown: null,
     isRollingBack: false,
