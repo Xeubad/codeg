@@ -42,6 +42,7 @@ vi.mock("@/components/message/image-actions", () => ({
   useImageActions: () => ({ canCopy: false, copy: vi.fn(), download: vi.fn() }),
 }))
 vi.mock("@/contexts/personal-agent-context", () => ({
+  useBotId: () => 1,
   usePersonalAgent: () => ({
     botId: 1,
     loading: false,
