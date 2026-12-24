@@ -1541,3 +1541,56 @@ async fn nothing_secret_is_logged() {
         );
     }
 }
+
+// ─── Fork boundary: disabled desktop local account ──────────────────────
+
+/// The desktop local path runs with `official_account_disabled: true`: an
+/// existing keychain sign-in is neither read nor refreshed, no SpaceRing call
+/// is made, and the existing keychain record is left untouched.
+#[tokio::test]
+async fn disabled_desktop_account_never_reads_or_changes_the_keychain() {
+    let rig = rig_with(Config {
+        official_account_disabled: true,
+        ..Config::default()
+    })
+    .await;
+    rig.seed();
+    let stored = rig.store.value(SECRET).expect("seeded sign-in");
+
+    rig.account.startup().await;
+    assert_eq!(rig.state(), json!({ "status": "signedOut" }));
+    assert!(rig.srn.paths().is_empty(), "no SpaceRing call at startup");
+
+    // Every other entry point answers signed out without touching the store,
+    // SpaceRing, or opening a browser.
+    assert_eq!(rig.state(), json!({ "status": "signedOut" }));
+    let checked = rig.account.check(CheckTrigger::Foreground).await.unwrap();
+    assert_eq!(json(&checked), json!({ "status": "signedOut" }));
+    let signed_in = rig.account.sign_in(PageLanguage::English).await.unwrap();
+    assert_eq!(json(&signed_in), json!({ "status": "signedOut" }));
+    assert_eq!(
+        json(&rig.account.reopen().unwrap()),
+        json!({ "status": "signedOut" })
+    );
+    assert_eq!(json(&rig.account.cancel()), json!({ "status": "signedOut" }));
+    let out = rig
+        .account
+        .sign_out(Some(USER_SRN), PageLanguage::English)
+        .await
+        .unwrap();
+    assert_eq!(out.remote, super::types::RemoteSignOut::NotSignedIn);
+
+    assert!(rig.srn.paths().is_empty(), "no SpaceRing call at all");
+    assert!(rig.srn.logins().is_empty(), "no login request created");
+    assert!(rig.host.opened.lock().unwrap().is_empty(), "browser not opened");
+    assert_eq!(
+        rig.store.value(SECRET),
+        Some(stored),
+        "existing keychain record preserved"
+    );
+    let journal = rig.journal.lock().unwrap().clone();
+    assert!(
+        !journal.iter().any(|entry| entry.starts_with("store ")),
+        "keychain never read or changed: {journal:?}"
+    );
+}

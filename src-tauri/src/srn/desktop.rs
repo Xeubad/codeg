@@ -11,8 +11,36 @@ use super::client::SrnApi;
 use super::environment::Environment;
 use super::page::PageLanguage;
 use super::store::Keychain;
-use super::types::{CheckTrigger, SrnAccountChanged, ACCOUNT_CHANGED_EVENT};
+use super::types::{CheckTrigger, RemoteSignOut, SrnAccountChanged, SrnAccountState, SrnSignOutResult, ACCOUNT_CHANGED_EVENT};
 use crate::models::system::AppLocale;
+
+/// Fork boundary: the official Codeg/SpaceRing account is disabled on the
+/// desktop local usage path. Startup no longer restores or refreshes the
+/// keychain sign-in, window focus no longer checks online, and the `srn_*`
+/// commands answer a fixed signed-out state without touching the keychain or
+/// SpaceRing. The underlying client and the Web/remote sign-in routes stay
+/// compiled and unchanged.
+pub(crate) const OFFICIAL_ACCOUNT_DISABLED: bool = true;
+
+/// Whether the desktop local path keeps the official account disabled.
+pub(crate) fn official_account_disabled() -> bool {
+    OFFICIAL_ACCOUNT_DISABLED
+}
+
+/// The fixed state the disabled desktop commands answer.
+pub(crate) fn disabled_account_state() -> SrnAccountState {
+    SrnAccountState::SignedOut { problem: None }
+}
+
+/// The fixed sign-out answer on the disabled desktop path.
+pub(crate) fn disabled_sign_out_result() -> SrnSignOutResult {
+    SrnSignOutResult {
+        state: disabled_account_state(),
+        remote: RemoteSignOut::NotSignedIn,
+        manage_connections_url: None,
+        problem: None,
+    }
+}
 
 /// The app's account. Made on first use — from a command, the startup task
 /// or a window's focus, whichever comes first — with this build's
@@ -29,21 +57,33 @@ pub(crate) fn service(app: &AppHandle) -> Arc<AccountService> {
                 Arc::new(Keychain),
                 Arc::new(Desktop(app.clone())),
                 Arc::new(SystemClock),
-                Config::default(),
+                Config {
+                    official_account_disabled: OFFICIAL_ACCOUNT_DISABLED,
+                    ..Config::default()
+                },
             )
         })
         .clone()
 }
 
 /// At startup: reads the keychain, then checks online. In the background.
+/// Disabled on the fork's desktop local path: nothing is read or called.
 pub(crate) fn start(app: &AppHandle) {
+    if official_account_disabled() {
+        tracing::info!("[srn] desktop official account is disabled; startup skipped");
+        return;
+    }
     let account = service(app);
     tauri::async_runtime::spawn(async move { account.startup().await });
 }
 
 /// A window came to the front — the app returning to the foreground among
 /// the ways that happens: the online check, if one is due.
+/// Disabled on the fork's desktop local path.
 pub(crate) fn window_focused(app: &AppHandle) {
+    if official_account_disabled() {
+        return;
+    }
     let account = service(app);
     tauri::async_runtime::spawn(async move {
         let _ = account.check(CheckTrigger::Foreground).await;
@@ -89,5 +129,27 @@ impl Host for Desktop {
     fn bring_to_front(&self) {
         // As a deep link does (`deep_link::handle_raw_urls`).
         crate::commands::windows::show_main_window(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_local_official_account_is_disabled() {
+        assert!(official_account_disabled());
+        assert!(matches!(
+            disabled_account_state(),
+            SrnAccountState::SignedOut { problem: None }
+        ));
+        let out = disabled_sign_out_result();
+        assert!(matches!(
+            out.state,
+            SrnAccountState::SignedOut { problem: None }
+        ));
+        assert_eq!(out.remote, RemoteSignOut::NotSignedIn);
+        assert!(out.manage_connections_url.is_none());
+        assert!(out.problem.is_none());
     }
 }

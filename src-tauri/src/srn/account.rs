@@ -77,6 +77,12 @@ pub(crate) struct Config {
     pub retry_floor: Duration,
     pub online_floor: Duration,
     pub logout_deadline: Duration,
+    /// Fork boundary: when true the desktop local account path never reads the
+    /// keychain, never calls SpaceRing and never starts a sign-in. Off by
+    /// default so the account service's own tests and Web code keep their
+    /// existing behavior; `srn::desktop::service` turns it on for the desktop
+    /// app.
+    pub official_account_disabled: bool,
 }
 
 impl Default for Config {
@@ -87,6 +93,7 @@ impl Default for Config {
             retry_floor: RETRY_FLOOR,
             online_floor: ONLINE_FLOOR,
             logout_deadline: LOGOUT_DEADLINE,
+            official_account_disabled: false,
         }
     }
 }
@@ -337,7 +344,13 @@ impl AccountService {
 
     /// The account as it is: `loading` until the keychain has been read,
     /// which this starts if nothing has yet. Never waits.
+    ///
+    /// When the official desktop account is disabled this answers `signedOut`
+    /// immediately and starts no keychain read.
     pub fn state(self: &Arc<Self>) -> SrnAccountState {
+        if self.is_official_account_disabled() {
+            return disabled_state();
+        }
         if !self.load_started.swap(true, Ordering::SeqCst) {
             let this = Arc::clone(self);
             tokio::spawn(async move { this.ensure_loaded().await });
@@ -345,8 +358,17 @@ impl AccountService {
         public_state(&self.lock())
     }
 
+    /// Whether the desktop local path is configured not to touch the official
+    /// account at all.
+    pub fn is_official_account_disabled(&self) -> bool {
+        self.config.official_account_disabled
+    }
+
     /// At startup: read the keychain, then check online.
     pub async fn startup(self: &Arc<Self>) {
+        if self.is_official_account_disabled() {
+            return;
+        }
         self.load_started.store(true, Ordering::SeqCst);
         self.ensure_loaded().await;
         let _ = self.check(CheckTrigger::Foreground).await;
@@ -355,6 +377,9 @@ impl AccountService {
     /// Reads the keychain the first time it is called; later calls wait for
     /// that read.
     async fn ensure_loaded(&self) {
+        if self.is_official_account_disabled() {
+            return;
+        }
         self.loaded
             .get_or_init(|| async {
                 let read = self.store_get().await;
@@ -403,6 +428,9 @@ impl AccountService {
         self: &Arc<Self>,
         language: PageLanguage,
     ) -> Result<SrnAccountState, Problem> {
+        if self.is_official_account_disabled() {
+            return Ok(disabled_state());
+        }
         self.ensure_loaded().await;
         let (generation, stop) = {
             let mut inner = self.lock();
@@ -733,6 +761,9 @@ impl AccountService {
 
     /// Opens the authorization page again.
     pub fn reopen(&self) -> Result<SrnAccountState, Problem> {
+        if self.is_official_account_disabled() {
+            return Ok(disabled_state());
+        }
         let (generation, url) = {
             let inner = self.lock();
             let flow = inner.flow.as_ref().ok_or(Problem::NoPendingSignIn)?;
@@ -757,6 +788,9 @@ impl AccountService {
 
     /// Ends the sign-in in progress, if any.
     pub fn cancel(&self) -> SrnAccountState {
+        if self.is_official_account_disabled() {
+            return disabled_state();
+        }
         let mut inner = self.lock();
         if inner.invalidate_flow() {
             tracing::info!("[srn] sign-in canceled");
@@ -774,6 +808,9 @@ impl AccountService {
         self: &Arc<Self>,
         trigger: CheckTrigger,
     ) -> Result<SrnAccountState, Problem> {
+        if self.is_official_account_disabled() {
+            return Ok(disabled_state());
+        }
         self.ensure_loaded().await;
         // Twice at most: a keychain read again on request, then its check.
         for _ in 0..2 {
@@ -1000,6 +1037,14 @@ impl AccountService {
         expected_srn: Option<u64>,
         language: PageLanguage,
     ) -> Result<SrnSignOutResult, Problem> {
+        if self.is_official_account_disabled() {
+            return Ok(SrnSignOutResult {
+                state: disabled_state(),
+                remote: RemoteSignOut::NotSignedIn,
+                manage_connections_url: None,
+                problem: None,
+            });
+        }
         self.ensure_loaded().await;
         let commit = self.commit.lock().await;
         let had = {
@@ -1233,6 +1278,12 @@ fn identity(user: &SrnUser) -> SrnIdentity {
         name: user.name.clone(),
         avatar_path: user.avatar_path.clone(),
     }
+}
+
+/// The state the disabled desktop path reports: signed out, with nothing read
+/// from the keychain and no SpaceRing call made.
+fn disabled_state() -> SrnAccountState {
+    SrnAccountState::SignedOut { problem: None }
 }
 
 fn public_state(inner: &Inner) -> SrnAccountState {

@@ -9,10 +9,20 @@ import { StatusBarUpdate } from "@/components/layout/status-bar-update"
 import { StatusBarWebService } from "@/components/layout/status-bar-web-service"
 import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
+import { StatusBarQuickActions } from "@/components/layout/status-bar-quick-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { isDesktop } from "@/lib/transport"
 
 export function StatusBar() {
   const isMobile = useIsMobile()
+  const desktop = isDesktop()
+  // The desktop local path has no official account entry: quick actions only.
+  // Codeg Web keeps its own SRN session entry.
+  const leadingEntry = desktop ? (
+    <StatusBarQuickActions compact={isMobile} />
+  ) : (
+    <StatusBarSrn compact={isMobile} />
+  )
 
   if (isMobile) {
     // Mobile mirrors the desktop bar: the SRN entry (whose menu also holds
@@ -25,7 +35,7 @@ export function StatusBar() {
     return (
       <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between text-xs text-muted-foreground">
         <div className="flex items-center gap-3">
-          <StatusBarSrn compact />
+          {leadingEntry}
           <StatusBarStats />
         </div>
         <div className="flex items-center gap-3">
@@ -71,7 +81,7 @@ export function StatusBar() {
           are now the rows of the entry's menu, so nothing else sits
           on the rail. */}
       <div className="flex min-w-0 items-center gap-3">
-        <StatusBarSrn />
+        {leadingEntry}
         <StatusBarStats />
       </div>
       <div className="flex items-center gap-4">
