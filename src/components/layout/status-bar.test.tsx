@@ -1,8 +1,9 @@
 import { render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const viewport = vi.hoisted(() => ({ mobile: false }))
+const viewport = vi.hoisted(() => ({ mobile: false, desktop: false }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => viewport.mobile }))
+vi.mock("@/lib/transport", () => ({ isDesktop: () => viewport.desktop }))
 vi.mock("@/components/layout/status-bar-stats", () => ({
   StatusBarStats: () => <span data-testid="stats" />,
 }))
@@ -29,6 +30,14 @@ vi.mock("@/components/layout/status-bar-srn", () => ({
     <span data-testid="srn" data-compact={compact ? "true" : "false"} />
   ),
 }))
+vi.mock("@/components/layout/status-bar-quick-actions", () => ({
+  StatusBarQuickActions: ({ compact }: { compact?: boolean }) => (
+    <span
+      data-testid="quick-actions"
+      data-compact={compact ? "true" : "false"}
+    />
+  ),
+}))
 vi.mock("@/components/layout/status-bar-web-service", () => ({
   StatusBarWebService: () => <span data-testid="web-service" />,
 }))
@@ -37,6 +46,7 @@ import { StatusBar } from "./status-bar"
 
 beforeEach(() => {
   viewport.mobile = false
+  viewport.desktop = false
 })
 
 describe("StatusBar", () => {
@@ -74,4 +84,24 @@ describe("StatusBar", () => {
     expect(srn.nextElementSibling).toBe(screen.getByTestId("stats"))
     expect(srn).toHaveAttribute("data-compact", mobile ? "true" : "false")
   })
+
+  /** The desktop local path hides the official SRN entry and leads with the
+   *  quick-actions launcher instead. */
+  it.each([
+    ["wide", false],
+    ["narrow", true],
+  ])(
+    "leads with quick actions only on desktop in the %s layout",
+    (_label, mobile) => {
+      viewport.desktop = true
+      viewport.mobile = mobile
+      const { container } = render(<StatusBar />)
+      expect(screen.queryByTestId("srn")).not.toBeInTheDocument()
+      const quick = screen.getByTestId("quick-actions")
+      const leading = container.firstElementChild?.firstElementChild
+      expect(leading?.firstElementChild).toBe(quick)
+      expect(quick.nextElementSibling).toBe(screen.getByTestId("stats"))
+      expect(quick).toHaveAttribute("data-compact", mobile ? "true" : "false")
+    }
+  )
 })

@@ -19,6 +19,9 @@ use crate::srn::types::{CheckTrigger, SrnAccountState, SrnSignOutResult};
 /// fails and never waits.
 #[tauri::command]
 pub async fn srn_account(app: AppHandle) -> Result<SrnAccountState, AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(desktop::disabled_account_state());
+    }
     Ok(desktop::service(&app).state())
 }
 
@@ -30,6 +33,9 @@ pub async fn srn_sign_in(
     app: AppHandle,
     locale: Option<AppLocale>,
 ) -> Result<SrnAccountState, AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(desktop::disabled_account_state());
+    }
     let language = desktop::page_language(&app, locale).await;
     Ok(desktop::service(&app).sign_in(language).await?)
 }
@@ -37,12 +43,18 @@ pub async fn srn_sign_in(
 /// Opens the pending sign-in's page again.
 #[tauri::command]
 pub async fn srn_reopen_sign_in(app: AppHandle) -> Result<SrnAccountState, AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(desktop::disabled_account_state());
+    }
     Ok(desktop::service(&app).reopen()?)
 }
 
 /// Ends the pending sign-in, if any.
 #[tauri::command]
 pub async fn srn_cancel_sign_in(app: AppHandle) -> Result<SrnAccountState, AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(desktop::disabled_account_state());
+    }
     Ok(desktop::service(&app).cancel())
 }
 
@@ -53,6 +65,9 @@ pub async fn srn_check_online(
     app: AppHandle,
     trigger: Option<CheckTrigger>,
 ) -> Result<SrnAccountState, AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(desktop::disabled_account_state());
+    }
     Ok(desktop::service(&app)
         .check(trigger.unwrap_or_default())
         .await?)
@@ -67,6 +82,9 @@ pub async fn srn_sign_out(
     expected_srn: Option<u64>,
     locale: Option<AppLocale>,
 ) -> Result<SrnSignOutResult, AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(desktop::disabled_sign_out_result());
+    }
     let language = desktop::page_language(&app, locale).await;
     Ok(desktop::service(&app)
         .sign_out(expected_srn, language)
@@ -94,6 +112,9 @@ pub async fn srn_open_manage_connections(
     locale: Option<AppLocale>,
     page: Option<SrnConsolePage>,
 ) -> Result<(), AppCommandError> {
+    if desktop::official_account_disabled() {
+        return Ok(());
+    }
     let language = desktop::page_language(&app, locale).await;
     let service = desktop::service(&app);
     let url = match page.unwrap_or_default() {
