@@ -17,13 +17,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Expected tag v<version> (optional); select the actual source ref in Run workflow."
+        description: "Preview requires preview-v<version> on main. Optional for benchmarks."
         required: false
         type: string
       benchmark:
         description: "Benchmark macOS only; never publish a release or update."
         type: boolean
         default: true
+      preview:
+        description: "Publish a signed preview from main (uncheck benchmark and specify tag)."
+        type: boolean
+        default: false
       benchmark_runner:
         description: "Benchmark runner (both build aarch64-apple-darwin)."
         type: choice
@@ -52,14 +56,58 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && format('benchmark-{0}', github.run_id) || format('release-{0}', github.ref) }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && format('benchmark-{0}', github.run_id) || format('release-{0}', inputs.preview && format('refs/tags/{0}', inputs.tag) || github.ref) }}
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Validate release source
+    if: ${{ github.repository == 'Xeubad/codeg' && ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) || inputs.preview || inputs.benchmark) }}
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Resolve and validate tag before signing
+        id: source
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_TAG: ${{ inputs.tag }}
+          PREVIEW: ${{ inputs.preview }}
+          BENCHMARK: ${{ inputs.benchmark }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          VERSION=$(jq -er .version src-tauri/tauri.conf.json)
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-xeu\.(0|[1-9][0-9]*)$ ]] || fail "Invalid fork version"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$PREVIEW" == true ]]; then
+              if [[ "$BENCHMARK" != false || "$GITHUB_REF" != refs/heads/main || "$EXPECTED_TAG" != "preview-v$VERSION" ]]; then
+                echo '::error::Preview requires main, benchmark=false and preview-v<app version>'
+                exit 1
+              fi
+              TAG="$EXPECTED_TAG"
+            else
+              [[ "$BENCHMARK" == true ]] || fail "Choose benchmark or preview"
+              exit 0
+            fi
+          else
+            TAG="$GITHUB_REF_NAME"
+            [[ "$GITHUB_REF_TYPE" == tag && ( "$TAG" == "v$VERSION" || "$TAG" == "preview-v$VERSION" ) ]] || fail "Invalid release tag"
+          fi
+          git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]] || fail "Tag already points to a different commit"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   # ---------------------------------------------------------------- macOS --
   build-macos:
     name: Build macOS arm64
-    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.benchmark) }}
+    needs: prepare
     # Native Apple Silicon runner avoids x86_64->arm64 cross-compilation overhead;
     # keep benchmark_runner=macos-15-intel available for A/B comparison.
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark && inputs.benchmark_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
@@ -282,7 +330,8 @@ jobs:
   # ---------------------------------------------------------------- Linux --
   build-linux:
     name: Build Linux x86_64
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: prepare
+    if: ${{ needs.prepare.outputs.tag != '' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     outputs:
@@ -303,9 +352,9 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+          ACTUAL: ${{ needs.prepare.outputs.tag }}
         run: |
           EXPECTED="v${VERSION}"
-          ACTUAL="${GITHUB_REF_NAME}"
           if [[ "$ACTUAL" != "$EXPECTED" && "$ACTUAL" != "preview-$EXPECTED" ]]; then
             echo "::error::Tag ${ACTUAL} does not match app version ${EXPECTED}"
             exit 1
@@ -423,7 +472,6 @@ jobs:
   # Validate the shipped DEB on 26.04 without raising the 22.04 build baseline.
   verify-linux-deb:
     name: Install x86_64 DEB on Ubuntu 26.04
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     needs: build-linux
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -467,8 +515,9 @@ jobs:
   # --------------------------------------------------------------- publish --
   publish:
     name: Publish release
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    needs: [build-macos, build-linux, verify-linux-deb]
+    needs: [prepare, build-macos, build-linux, verify-linux-deb]
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -486,17 +535,28 @@ jobs:
           LINUX_VERSION: ${{ needs.build-linux.outputs.version }}
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          TAG="$GITHUB_REF_NAME"
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xeu\.[0-9]+$ || ( "$TAG" != "v$VERSION" && "$TAG" != "preview-v$VERSION" ) ]]; then
             echo '::error::Invalid channel tag or version'
             exit 1
           fi
-          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag || "$MACOS_VERSION" != "$VERSION" || "$LINUX_VERSION" != "$VERSION" ]]; then
-            echo '::error::Publishing requires a pushed fork release tag matching the app and both bundle versions'
+          if [[ "$MACOS_VERSION" != "$VERSION" || "$LINUX_VERSION" != "$VERSION" ]]; then
+            echo '::error::Publishing requires matching app and bundle versions'
             exit 1
           fi
 
           git fetch origin "refs/heads/${DEFAULT_BRANCH}"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$TAG" == "preview-v$VERSION" ]] || exit 1
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+            git merge-base --is-ancestor HEAD FETCH_HEAD
+            # GITHUB_TOKEN does not trigger another tag workflow. Never move a tag.
+            if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+              git push origin "HEAD:refs/tags/$TAG"
+            fi
+          else
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/tags/$TAG" ]] || exit 1
+          fi
+          git fetch origin "refs/tags/$TAG:refs/tags/$TAG" --no-write-fetch-head
           TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
           if [[ "$TAG_COMMIT" != "$(git rev-parse HEAD)" ]] || ! git merge-base --is-ancestor "$TAG_COMMIT" FETCH_HEAD; then
             echo '::error::The checked-out tag commit must be in the default branch history'
@@ -516,7 +576,6 @@ jobs:
           VERSION: ${{ needs.build-macos.outputs.version }}
         run: |
           set -euo pipefail
-          TAG="$GITHUB_REF_NAME"
           REPO="$GITHUB_REPOSITORY"
           mkdir -p dist
           cp -v artifacts/dist-macos/* dist/
@@ -568,6 +627,10 @@ jobs:
                   },
               },
           }
+          for entry in doc["platforms"].values():
+              package = "dist/" + entry["url"].rsplit("/", 1)[1]
+              if not os.path.getsize(package) or not entry["signature"] or entry["signature"] != open(package + ".sig").read().strip():
+                  raise SystemExit(f"::error::Missing package or inconsistent signature for {package}")
           json.dump(doc, open("dist/latest.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
           print(f"notes {len(notes)} chars; platforms: {', '.join(doc['platforms'])}")
           PY
@@ -593,6 +656,7 @@ jobs:
           channel_flags=(--prerelease=false)
           title="codeg-xeu $VERSION"
           if [[ "$TAG" == "preview-v$VERSION" ]]; then
+            STABLE=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
             channel_flags=(--prerelease --latest=false)
             title="$title (Preview)"
           fi
@@ -603,3 +667,14 @@ jobs:
             --notes-file dist/release-notes.md
           gh release edit "$TAG" --repo "$REPO" --draft=false "${channel_flags[@]}"
           echo "✓ release $TAG published with $(ls dist | wc -l | tr -d ' ') assets"
+
+          if [[ "$TAG" == "preview-v$VERSION" ]]; then
+            # Match the .5 desktop discovery contract and compare the uploaded manifest.
+            gh api "repos/$REPO/releases/tags/$TAG" | jq -e --arg tag "$TAG" '
+              .tag_name == $tag and .prerelease and (.draft == false) and .published_at != null
+              and any(.assets[]; .name == "latest.json" and .state == "uploaded")'
+            [[ "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" == "$STABLE" ]] || exit 1
+            curl -fsSL --retry 5 --retry-all-errors --max-time 30 \
+              "https://github.com/$REPO/releases/download/$TAG/latest.json" -o published.json
+            cmp dist/latest.json published.json
+          fi

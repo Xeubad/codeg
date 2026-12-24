@@ -1,6 +1,6 @@
 [package]
 name = "codeg-xeu"
-version = "0.52.0-xeu.5"
+version = "0.52.0-xeu.6"
 description = "Agent Code Generation App"
 authors = ["feitao"]
 edition = "2021"
