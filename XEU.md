@@ -85,6 +85,11 @@ git worktree remove ../codeg-upstream              # 用完即弃
 
 在 macOS 本机，已经用同一个 `zsh -lic` 环境测到 `CONNECT=200 HTTP=200` 并成功推送。如果变量没加载，在当前交互式终端运行 `proxy_on` 后复测，并在同一个 shell 执行 Git；不要改 Git 全局配置，也不要打印带账号或密码的代理地址。zsh 拼接 refspec 时用 `${branch}`，避免冒号被解析成变量修饰符。推送失败先回查 fork 分支和 PR 是否实际存在，再决定重试。
 
+## 桌面本地路径与官方账号边界
+
+- **桌面本地不依赖官方 Codeg/SpaceRing 登录态**：启动不自动读取/刷新系统钥匙串中的官方账号，窗口聚焦不触发在线检查，桌面状态栏不显示官方登录/账号绑定入口，只保留快捷操作菜单。`srn_*` 桌面命令在禁用态直接应答 `signedOut`，不读写钥匙串、不访问 SpaceRing。实现见 [src-tauri/src/srn/desktop.rs](src-tauri/src/srn/desktop.rs)、[src-tauri/src/srn/account.rs](src-tauri/src/srn/account.rs)、[commands/srn.rs](src-tauri/src/commands/srn.rs) 与 [status-bar-quick-actions.tsx](src/components/layout/status-bar-quick-actions.tsx)。
+- **不要误删保留项**：Codeg Web 的 SRN 登录路由（`srn::web`）、Web/API/移动端认证（`web/auth.rs`、`web/proxy_auth.rs`、`/login` 令牌流）、模型 provider 凭据与钥匙串中其他条目均属独立边界，继续保持原样并按需验证。详见 [桌面本地路径与官方账号边界](docs/xeu/personal-agent/README.md#local-account-boundary)。
+
 ## 身份文件 vs 功能文件
 
 判断口诀：**改行为 → 可以给上游；改"我是谁" → 只有本地。**
