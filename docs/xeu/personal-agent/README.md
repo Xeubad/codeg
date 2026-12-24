@@ -34,6 +34,32 @@
 完成后交付：针对哪个 SHA 和哪些未提交改动、变更文件、实际命中的测试名/数量/结果、拒收负例、隔离演示的项目与执行归属、仍缺的证据、用户如何复测。单测、模拟执行、真实 Agent 分开汇报。遇到新阻塞先定位，不顺手重构。达到首次自用验收或需要我决策时停下。其余 V1 项、V2 团队、V3 统筹与手机、独立 Review、上游同步、Herdr 都不自动启动。
 ```
 
+<a id="local-account-boundary"></a>
+
+## 桌面本地路径与官方账号边界（2026-12-24）
+
+**本轮范围**：桌面本地（Tauri 桌面主窗口）进入工作区和日常使用不再依赖官方 Codeg/SpaceRing 账号登录态。Codeg Web 的浏览器 SRN 会话入口与 Web/API/移动端认证均保留，不随本轮关闭。其余远期计划（V5/V6、V7、V2 团队、V3 统筹与手机等）仍为**待定 / 未启用**，不因本轮自动启动。
+
+**已禁用的桌面官方登录态行为**：
+
+- 后端启动不调用 `srn::desktop::start` 的有效路径（直接跳过），窗口聚焦不再调用 `srn::desktop::window_focused` 的在线检查；`Desktop` 的 `AccountService` 以 `official_account_disabled: true` 构造，`state` / `startup` / `sign_in` / `reopen` / `cancel` / `check` / `sign_out` 均直接返回 `signedOut`（或 `remote: notSignedIn`），不读/写/删系统钥匙串，不请求 SpaceRing，也不打开授权页。`srn_*` 桌面命令保留注册以兼容旧前端，但按禁用态应答；`srn_open_manage_connections` 为无操作。
+- 前端桌面状态栏只挂载 `StatusBarQuickActions`（保留快捷操作菜单），不再挂载 `StatusBarSrn`，因此不发起 `srn_account` / `srn_check_online` 等调用，不显示官方登录/绑定入口。Codeg Web 仍使用 `StatusBarSrn`。
+- 既有钥匙串中的官方登录记录不会被读取、刷新、删除或覆盖；本地数据库、设置与模型凭据不受影响。
+
+**保留的安全边界**：
+
+- Codeg Web 的 SRN 登录路由仍在 [srn/web/routes.rs](../../../src-tauri/src/srn/web/routes.rs)，`/api/account/srn`、`/api/account/srn/login`、`/api/account/srn/logout` 仍经过实例认证，回调只完成同一浏览器已发起的流程。
+- Web / API / 移动端入口认证不变：[web/auth.rs](../../../src-tauri/src/web/auth.rs) 的 `require_token` / `require_auth`、[web/proxy_auth.rs](../../../src-tauri/src/web/proxy_auth.rs)、[src/app/login/page.tsx](../../../src/app/login/page.tsx) 与 [web-auth.ts](../../../src/lib/transport/web-auth.ts) 的令牌流程均保留。
+- 模型凭据仍由 provider 配置与凭据存储管理（[model_provider.rs](../../../src-tauri/src/db/entities/model_provider.rs)、[commands/model_provider.rs](../../../src-tauri/src/commands/model_provider.rs)、[config_sync/credentials.rs](../../../src-tauri/src/commands/config_sync/credentials.rs)、[provider_binding.rs](../../../src-tauri/src/acp/provider_binding.rs)），与官方账号登录态分离，未删除或改写。
+- 本地身份、设备认证与系统钥匙串中的其他条目（GitHub、频道、WebDAV 等）不属于官方登录态，未改动。
+
+**可复现验收步骤**（只使用测试/临时数据目录，不动真实用户数据）：
+
+1. 桌面全新状态：设置独立 `CODEG_DATA_DIR`（如 `/tmp/codeg-xeu-verify`）启动桌面，确认直接进入 `/workspace` 本地使用路径、不需要官方登录、不弹出官方授权页；打开底部状态栏菜单可正常看到并使用快捷操作，但无 SRN 登录/账号入口。
+2. 既有状态启动不自动恢复/刷新：Rust 定向用例用内存钥匙串预置登录记录，以 `official_account_disabled: true` 运行 `startup`、`state`、`check`、`sign_in`、`sign_out`，断言状态始终 `signedOut`、无 SpaceRing 请求与登录请求、钥匙串记录原样保留且日志中没有任何 `store get/set/delete`。
+3. 既有本地数据可读：在临时数据目录放入/复用测试数据库启动，核对原会话/设置/模型配置仍可读；不改动真实 `~/Library/Application Support/app.codeg.xeu/`。
+4. 受保护远程入口仍要求认证：不带 Bearer 的 `POST /api/health` 与实例 API 返回 401（`WWW-Authenticate: Bearer realm="codeg"`）；带错误令牌仍 401；`web::auth` 与 `srn::web` 定向测试保持通过。
+
 ## 状态与交接
 
 - 新会话核对 `git status -sbuall`、暂存差异、相关源码、已跑测试及对应提交。新 worktree 只带已提交内容；如果缺少本地 PA 变更或本文，不得当成同一基线。未明确授权不提交这些文档。
