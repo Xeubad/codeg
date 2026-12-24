@@ -1,12 +1,15 @@
-//! The team as the assistants read it (§1.1, §4.2): one line per assistant —
-//! its number, its name and the head of its persona, read from the first
-//! line of the `SOUL.md` in its working directory as it is (a heading
-//! included, line breaks folded into spaces), marked when it is the reader
-//! itself, hidden, or has no persona written yet.
+//! The team as the assistants read it (§1.1, §4.2), plus project-scoped teams,
+//! Scheme B handoff cards, default role templates, and single-agent sub-session
+//! orchestration (`templates`, `service`).
 //!
-//! The handoff card and the state card carry the list; a delivery whose
-//! session was last given another list carries the new one whole
-//! (`team-update`), told by the team's digest on the segment.
+//! Existing assistant-roster helpers live in this file so all callers of
+//! `crate::personal_agent::team::*` stay source-compatible.
+
+pub mod service;
+pub mod templates;
+
+#[cfg(test)]
+mod tests;
 
 use super::engine::{text_digest, PersonalAgentEngine};
 use super::messages::display_name;
@@ -189,7 +192,7 @@ impl PersonalAgentEngine {
 }
 
 #[cfg(test)]
-mod tests {
+mod roster_tests {
     use super::*;
 
     fn member(id: i32, name: &str, head: &str) -> Member {

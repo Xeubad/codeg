@@ -64,7 +64,9 @@
       "browser": "浏览器操作",
       "computer_use": "电脑操作",
       "quick_messages": "快捷消息",
-      "logs": "运行日志"
+      "logs": "运行日志",
+      "agent_models": "Agent 与模型",
+      "remote_access": "远程访问"
     }
   },
   "AppearanceSettings": {
@@ -2489,7 +2491,8 @@
       "sectionAssistants": "助手",
       "timeGroupPrioritiesTooltip": "包含当前正在执行的任务",
       "recentGroupingModeTime": "切换为时间分组",
-      "recentGroupingModeFlat": "切换为平铺列表"
+      "recentGroupingModeFlat": "切换为平铺列表",
+      "devWorkbench": "开发工作台"
     },
     "conversation": {
       "reloadFailed": "会话重新加载失败：{message}",
@@ -10521,7 +10524,9 @@
         "usage_unknown": "跳过：用量未知",
         "no_command": "跳过：没有压缩命令",
         "paused": "跳过：本段已暂停",
-        "skipped_after_attempt": "刚压缩过，直接投递"
+        "skipped_after_attempt": "刚压缩过，直接投递",
+        "cooldown": "跳过：自动压缩冷却中",
+        "stale_frame": "跳过：等待新的上下文用量读数"
       },
       "paused": "本段已暂停自动压缩",
       "resume": "恢复",
@@ -13326,7 +13331,25 @@
         "depends_on": "依赖",
         "kind": "活的种类"
       },
-      "self": "自己"
+      "self": "自己",
+      "inquiry": "纯询问",
+      "unknown": "未知",
+      "workAgent": "Work Agent：{agent}",
+      "workModel": "模型：{model}",
+      "configChanged": "配置变化：{summary}",
+      "where": {
+        "task": "独立工作树",
+        "session": "当前目录",
+        "chat": "无项目"
+      },
+      "deliverable": {
+        "change": "改代码",
+        "report": "出报告",
+        "unknown": "交付物：未知"
+      },
+      "baseBranch": "基准：{branch}",
+      "baseBranchSha": "基准：{branch} @ {sha}",
+      "baseDirtyWarning": "主工作区中未提交的改动不会带入新 worktree"
     },
     "tidy": {
       "title": {
@@ -13692,5 +13715,529 @@
       "rateLimited": "SRN 要求 Codeg 稍后再试。",
       "server": "SRN 返回了错误。"
     }
+  },
+  "AgentModelCenter": {
+    "sectionTitle": "Agent 与模型统一管理中心",
+    "sectionDescription": "按作用域分别配置 Brain 与 Work Agent 的固定模型或可选 Magpie 路由组。保存局部策略不会修改全局 CLI 配置或正在运行的任务。",
+    "loading": "正在加载模型策略...",
+    "loadFailed": "加载模型策略失败",
+    "saveSuccess": "模型策略已保存",
+    "saveFailed": "保存模型策略失败",
+    "resetSuccess": "已清除局部覆盖",
+    "unconfigured": "待配置",
+    "winningSource": "来源层",
+    "budgetCap": "预算上限",
+    "warningsCount": "{count} 条告警",
+    "columns": {
+      "brain": "Brain（对话大脑）",
+      "work": "Work Agent（执行代理）"
+    },
+    "sections": {
+      "globalPa": "全局个人助理",
+      "projects": "项目团队（负责人与成员）",
+      "globalTemplates": "全局角色模板"
+    },
+    "projectStatus": {
+      "enabled": "团队已启用",
+      "disabled": "团队已停用"
+    },
+    "entryKinds": {
+      "global_pa": "全局助理",
+      "global_template": "全局模板",
+      "project_lead": "项目负责人",
+      "project_member": "项目成员"
+    },
+    "providers": {
+      "directCount": "直连提供商：{count}",
+      "magpieConnected": "已连接 Magpie（{count}）",
+      "magpieOptionalUninstalled": "未配置 Magpie（可选）"
+    },
+    "filters": {
+      "scopeLabel": "筛选作用域",
+      "all": "全部作用域",
+      "globalPa": "全局个人助理",
+      "globalTemplates": "全局角色模板",
+      "projectOption": "项目：{name}"
+    },
+    "modes": {
+      "inherit": "继承上层",
+      "fixed": "固定模型",
+      "magpie_group": "Magpie 路由组"
+    },
+    "channels": {
+      "direct_provider": "直连提供商",
+      "magpie": "Magpie 路由",
+      "native_cli": "原生 CLI"
+    },
+    "fallbacks": {
+      "none": "不允许回退",
+      "explicit_only": "仅允许显式回退",
+      "approved_group": "允许已批准分组回退"
+    },
+    "layers": {
+      "none": "无",
+      "approved_snapshot": "已批准任务快照",
+      "project_member": "项目成员覆盖",
+      "project_default": "项目默认策略",
+      "global_template": "全局角色模板",
+      "bot_brain": "助理 Brain 策略",
+      "bot_work": "助理 Work 策略"
+    },
+    "guarantees": {
+      "verified_fixed": "已验证固定模型",
+      "routed_group": "路由分组",
+      "unverified_native_cli": "原生 CLI（未验证实际模型）",
+      "unknown": "未知"
+    },
+    "isolation": {
+      "session_level": "会话级隔离",
+      "process_env": "进程环境变量隔离",
+      "unsupported_concurrent": "限制并发异构模型切换"
+    },
+    "actions": {
+      "refresh": "刷新",
+      "configure": "配置",
+      "editOverride": "编辑覆盖",
+      "inspectEffective": "查看最终生效配置",
+      "save": "保存策略",
+      "cancel": "取消",
+      "clearOverride": "清除覆盖",
+      "close": "关闭"
+    },
+    "editor": {
+      "title": "编辑模型策略",
+      "editingTitle": "配置 {name}（{purpose}）",
+      "isolationNotice": "修改仅对当前作用域及后续新任务生效，不会改写全局 agent_setting 或正在运行的派发任务。",
+      "mode": "模式",
+      "channel": "通道",
+      "executor": "执行器",
+      "provider": "提供商",
+      "fixedModel": "固定模型",
+      "fixedModelPlaceholder": "输入模型 ID（如 deepseek-reasoner、gpt-5.4）",
+      "quickPresets": "常用快捷填入",
+      "magpieGroup": "Magpie 路由组",
+      "magpieGroupPlaceholder": "输入路由组名称",
+      "magpieMissingHint": "当前未安装/配置 Magpie，您仍可直接使用直连提供商配合固定模型。",
+      "reasoningEffort": "推理强度",
+      "fallbackPolicy": "回退策略",
+      "budgetUsd": "预算上限（USD）",
+      "maxTokens": "单任务 Token 上限",
+      "inheritOption": "继承",
+      "noneOption": "不指定 / 自动",
+      "nativeCliWarning": "原生 CLI 通道无法静态验证最终上游模型，且会限制多项目并发切换异构模型。"
+    },
+    "validation": {
+      "fixedModelRequired": "请填写固定模型 ID",
+      "magpieGroupRequired": "请填写 Magpie 路由组名称",
+      "invalidBudget": "预算上限必须为非负数字",
+      "invalidTokens": "最大 Token 数必须为正整数"
+    },
+    "inspect": {
+      "title": "最终生效配置",
+      "heading": "最终生效配置：{name}（{purpose}）",
+      "subtitle": "按四层优先级（已批准快照 > 项目成员 > 项目默认 > 全局模板）解析，并对预算与能力上限取严格交集。",
+      "winningLayer": "生效来源层",
+      "observableGuarantee": "可观测保障",
+      "isolationLevel": "隔离级别",
+      "budgetIntersection": "预算上限交集",
+      "noCap": "未设上限",
+      "receiptPreview": "回执预览",
+      "selectedModel": "选定模型",
+      "approvedPolicy": "批准策略",
+      "observableActualModel": "可观测实际模型",
+      "warnings": "告警与限制",
+      "layerChain": "四层优先级解析链",
+      "winnerBadge": "命中",
+      "notSet": "未配置"
+    }
+  },
+  "DevWorkbench": {
+    "title": "开发工作台",
+    "loading": "加载中…",
+    "cancel": "取消",
+    "nav": {
+      "homeGlobalPa": "全局个人助理主页",
+      "projects": "项目空间",
+      "noOpenProjects": "暂无打开的项目",
+      "projectWorkspace": "项目团队",
+      "projectLead": "项目负责人"
+    },
+    "tabs": {
+      "models": "模型中心",
+      "peek": "预览",
+      "keep": "固定为标签",
+      "closePeek": "关闭预览 (Esc)",
+      "closeTab": "关闭标签",
+      "closePeekLayout": "关闭预览 (Esc)",
+      "closeTabLayout": "关闭标签",
+      "experience": "经验记忆"
+    },
+    "toolbar": {
+      "toggleRightPane": "切换 Diff 与证据面板",
+      "toggleBottomPane": "切换终端与日志面板",
+      "refresh": "刷新工作台"
+    },
+    "home": {
+      "heading": "全局个人助理总览",
+      "subtitle": "确定性汇总各项目进展，编辑 Handoff Card 并将任务移交给项目负责人生成 Draft 计划。",
+      "projectProgress": "项目进度",
+      "globalPendingDecisions": "待用户决策事项",
+      "counts": {
+        "running": "{count} 运行中",
+        "decisions": "{count} 待决策",
+        "blockers": "{count} 阻塞",
+        "delivered": "{count} 已交付"
+      }
+    },
+    "project": {
+      "pathChangedWarning": "项目目录路径较团队启用时已发生变化，请确认新路径后再派发新任务。",
+      "confirmPathChange": "确认路径变更",
+      "pathChangeConfirmed": "已确认项目路径变更。",
+      "notLoaded": "请选择一个项目以加载工作台。"
+    },
+    "team": {
+      "enabledBadge": "团队已启用",
+      "optInBadge": "按需启用",
+      "setupTitle": "启用项目团队（按需开启）",
+      "setupSubtitle": "指定项目负责人并勾选需要初始化的角色模板。老项目默认不自动开启团队。",
+      "leadBotLabel": "项目负责人助理",
+      "noBots": "暂无可用助理",
+      "selectLeadFirst": "请先选择项目负责人助理。",
+      "enableAction": "启用项目团队",
+      "enabledSuccess": "项目团队已启用。"
+    },
+    "sections": {
+      "blockers": "阻塞项",
+      "noBlockers": "当前无阻塞项。",
+      "pendingDecisions": "待确认决策",
+      "noPendingDecisions": "当前无待确认决策。",
+      "plans": "计划与步骤依赖",
+      "noPlans": "暂无项目计划。",
+      "deliveries": "交付成果与验收证据",
+      "noDeliveries": "暂无交付记录。",
+      "members": "团队成员"
+    },
+    "actions": {
+      "inspect": "查看"
+    },
+    "memberStatus": {
+      "pending": "待处理",
+      "running": "运行中",
+      "delivered": "已交付",
+      "idle": "空闲"
+    },
+    "member": {
+      "unconfigured": "待配置",
+      "unread": "未读更新",
+      "finished": "已完成",
+      "accepted": "已验收",
+      "nonGoals": "非目标",
+      "bindingsTitle": "运行时绑定",
+      "inspectDiff": "查看 Diff",
+      "inspectEvidence": "查看证据",
+      "inspectLogs": "查看日志",
+      "openOriginalSession": "跳转原始会话",
+      "openTaskBoard": "跳转任务看板",
+      "subsessionsTitle": "子会话阶段",
+      "noSubsessions": "暂无子会话记录。",
+      "executionControlTitle": "执行控制",
+      "layoutVsControlNotice": "关闭预览或关闭标签仅调整本地布局，绝不会中断正在运行的任务。",
+      "stopDispatch": "停止派发",
+      "stopConfirmPrompt": "确认停止派发 d{dispatchId}？此操作会显式终止当前运行。",
+      "confirmStopAction": "确认停止",
+      "stopRequested": "已发送停止请求。",
+      "notFound": "当前项目中未找到该成员。"
+    },
+    "delivery": {
+      "diffStats": "{files} 个文件 · +{additions} / -{deletions}"
+    },
+    "evidence": {
+      "verified": "已核实",
+      "needsVerification": "待核实",
+      "statusLabel": "状态",
+      "acceptanceLabel": "验收状态",
+      "none": "无",
+      "unverifiedHint": "缺少任务证据或尚未通过核验，请在验收前检查 worktree Diff 与命令结果。"
+    },
+    "leadDraft": {
+      "label": "项目负责人草稿与备忘",
+      "placeholder": "记录该项目的下一步指令或决策（按项目 ID 独立保存）…"
+    },
+    "handoff": {
+      "editorTitle": "可编辑 Handoff 移交卡",
+      "editorSubtitle": "明确目标、约束与验收标准。接收后将在项目负责人名下创建 Draft 计划。",
+      "draftOnlyBadge": "仅创建 Draft 计划",
+      "targetProject": "目标项目",
+      "noProjects": "暂无打开的项目",
+      "titleLabel": "移交标题",
+      "titlePlaceholder": "例如：实现 OAuth 令牌刷新",
+      "goalLabel": "目标与上下文",
+      "goalPlaceholder": "说明要交付的内容与背景…",
+      "constraintsLabel": "约束条件",
+      "nonGoalsLabel": "非目标",
+      "acceptanceLabel": "验收标准",
+      "onePerLine": "每行一项",
+      "submitAction": "保存 Handoff 卡",
+      "selectProjectFirst": "请先选择目标项目。",
+      "titleAndGoalRequired": "标题与目标不能为空。",
+      "saved": "Handoff 卡已保存。",
+      "activeListTitle": "进行中的 Handoff",
+      "empty": "暂无进行中的 Handoff 卡。",
+      "member": "执行成员",
+      "unbound": "未绑定助手",
+      "noBoundMember": "请先为项目中已启用的成员绑定助手，再接收交接。",
+      "acceptToDraft": "接收为 Draft 计划",
+      "acceptedPlan": "已创建 Draft 计划 #{planId}。",
+      "openProject": "进入项目",
+      "deltaSummary": "较 v{version} 变更：{fields}"
+    },
+    "rightPane": {
+      "files": "文件",
+      "diff": "Git Diff",
+      "evidence": "证据",
+      "close": "关闭右侧面板",
+      "noTaskBound": "尚未绑定任务或 worktree。",
+      "selectTaskForFiles": "请选择绑定了任务的成员、步骤或交付项以查看变更文件。",
+      "missingBaseline": "当前任务缺少 Git 基线，无法核对变更。",
+      "missingWorktree": "当前任务未关联工作树。",
+      "readFailed": "读取变更失败：{reason}",
+      "taskChanged": "任务轮次或工作树已变化，请刷新项目。",
+      "noChangedFiles": "当前任务暂无变更文件记录。",
+      "selectTaskForDiff": "请选择绑定了任务的成员、步骤或交付项以查看 Git Diff。",
+      "noDiffAvailable": "当前任务暂无可用的统一 Diff。",
+      "noEvidenceBound": "当前选中项未绑定已核实的交付证据。"
+    },
+    "pty": {
+      "session": "会话",
+      "unbound": "未关联终端",
+      "create": "新建终端",
+      "stop": "终止终端",
+      "ghostty": "在 Ghostty 中打开",
+      "external": "外部 Ghostty 为独立进程，与内嵌 PTY 的输入和输出互不同步。",
+      "notInstalled": "未安装 Ghostty，请先安装后再打开此工作树。",
+      "focus": "聚焦终端",
+      "restore": "恢复分屏",
+      "stale": "终端绑定已变化，请刷新任务。"
+    },
+    "bottomPane": {
+      "terminal": "终端",
+      "output": "输出",
+      "logs": "日志",
+      "close": "关闭底部面板",
+      "terminalBound": "严格绑定到 worktree 目录 #{worktreeId}",
+      "terminalUnbound": "尚未绑定 worktree，请选择具体任务按 ID 绑定终端上下文。",
+      "terminalIsolationNote": "终端关联严格遵循 worktree 目录 ID，绝不按项目名称猜测。",
+      "noTaskBound": "请选择绑定任务的成员或步骤以查看输出日志。",
+      "noLogs": "暂无任务事件日志。"
+    }
+  },
+  "MemberExperience": {
+    "title": "成员经验与四层记忆",
+    "subtitle": "管理 L1 全局、L2 项目、L3 成员、L4 任务经验生命周期，提供确定性召回与严格上下文预算控制。",
+    "loading": "加载中…",
+    "badges": {
+      "zeroModelCalls": "0 模型调用",
+      "autoReflectOff": "自动反思默认关闭",
+      "private": "私密",
+      "crossProject": "可跨项目"
+    },
+    "actions": {
+      "rememberThis": "记住这条",
+      "refresh": "刷新",
+      "cancel": "取消",
+      "createCandidate": "保存候选",
+      "confirm": "确认生效",
+      "edit": "编辑",
+      "reject": "拒绝",
+      "saveNewVersion": "保存为新版本",
+      "crossProjectToggle": "允许跨项目复用",
+      "editNewVersion": "编辑（新版本）",
+      "revoke": "撤回",
+      "delete": "删除"
+    },
+    "filters": {
+      "layer": "层级",
+      "status": "状态",
+      "member": "成员",
+      "allMembers": "全部成员",
+      "projectScope": "项目 #{folderId}"
+    },
+    "layers": {
+      "all": "全部层级",
+      "l1_global": "L1 全局",
+      "l2_project": "L2 项目",
+      "l3_member": "L3 成员",
+      "l4_task": "L4 任务"
+    },
+    "statuses": {
+      "all": "全部",
+      "candidate": "待确认",
+      "confirmed": "已确认",
+      "needs_review": "待复核",
+      "revoked": "已撤回",
+      "deleted": "已删除"
+    },
+    "fields": {
+      "layer": "记忆层级",
+      "moduleScope": "模块范围",
+      "taskType": "任务类型",
+      "title": "标题",
+      "body": "经验内容",
+      "applicability": "适用范围",
+      "keywords": "关键词（逗号分隔）",
+      "privateMarked": "标记为私密（禁止跨项目复用）",
+      "crossProjectAllowed": "允许跨项目复用"
+    },
+    "create": {
+      "heading": "新增经验候选",
+      "titlePlaceholder": "简明规则或经验要点",
+      "bodyPlaceholder": "基于已验证任务证据的可执行经验…",
+      "applicabilityPlaceholder": "该经验适用的模块或场景"
+    },
+    "editor": {
+      "confirmHeading": "编辑并确认候选经验",
+      "editHeading": "编辑经验（生成新版本）"
+    },
+    "hints": {
+      "privateBlocksCrossProject": "私密经验禁止开启跨项目复用。"
+    },
+    "sections": {
+      "candidates": "候选经验审核",
+      "active": "已管理经验"
+    },
+    "empty": {
+      "candidates": "暂无待确认的候选经验。",
+      "active": "当前筛选条件下暂无经验记录。"
+    },
+    "meta": {
+      "sourceTask": "任务 #{taskId} · 第 {round} 轮"
+    },
+    "evidence": {
+      "label": "已验证证据"
+    },
+    "conflicts": {
+      "bannerTitle": "检测到与 {count} 条生效经验存在冲突"
+    },
+    "taskUsed": {
+      "title": "本次任务使用的经验",
+      "dispatchIdLabel": "派发 ID",
+      "dispatchIdPlaceholder": "派发 ID",
+      "load": "查询",
+      "empty": "输入派发 ID 查看该任务实际召回使用的经验。",
+      "emptyForDispatch": "派发 #{dispatchId} 未召回任何经验。"
+    },
+    "preview": {
+      "title": "召回与预算预览",
+      "run": "测试召回",
+      "modulePlaceholder": "模块范围（如 src/auth）",
+      "taskTypePlaceholder": "任务类型（如 bugfix）",
+      "queryLabel": "任务描述",
+      "queryPlaceholder": "输入任务描述测试确定性召回…",
+      "keywordsPlaceholder": "关键词（逗号分隔）",
+      "window": "窗口上限",
+      "occupied": "已占",
+      "required": "必需输入",
+      "attachments": "未计附件",
+      "reserve": "工作预留",
+      "windowReliable": "窗口可靠",
+      "allowCrossProject": "允许跨项目复用",
+      "budgetFormula": "预算 {budget} = min({hardCap}, 2%={percentCap}, 剩余={remaining})",
+      "itemsCount": "条数 {count}/{max}",
+      "usedTokens": "已用 {used}/{budget} tok",
+      "noItemsMatched": "未挂载经验（无相关命中或可选预算为 0）。"
+    },
+    "validation": {
+      "titleAndBodyRequired": "请填写标题和经验内容。",
+      "invalidDispatchId": "请输入有效的正整数派发 ID。"
+    },
+    "toasts": {
+      "deduplicated": "已存在相同经验，已自动去重复用。",
+      "candidateCreated": "候选经验已保存。",
+      "confirmed": "经验已确认生效。",
+      "rejected": "已拒绝该候选经验。",
+      "versionUpdated": "已保存为新版本经验。",
+      "revoked": "经验已撤回并立即移出召回。",
+      "deleted": "经验已删除并清空正文。"
+    }
+  },
+  "KnowledgeBackup": {
+    "title": "个人知识加密备份与迁移",
+    "description": "导出或迁移助手人格、记忆、项目团队配置与已确认经验，支持可选 AES-256-GCM 加密。",
+    "noCredentialsNotice": "绝不导出或继承任何 API 密钥、SSH 私钥、设备配对、执行锁或活动审批。",
+    "scopes": {
+      "persona": "助手人格",
+      "memory": "助手记忆",
+      "project": "项目知识",
+      "team": "团队配置",
+      "experiences": "成员经验",
+      "evidence": "最小证据"
+    },
+    "export": {
+      "heading": "导出知识包",
+      "pathLabel": "导出路径",
+      "passphraseLabel": "口令（可选）",
+      "passphrasePlaceholder": "留空则导出未加密包",
+      "button": "导出知识包",
+      "done": "已导出至 {path}（{count} 条经验，{warnings} 条密钥告警）。"
+    },
+    "import": {
+      "heading": "预览并导入知识包",
+      "pathLabel": "知识包路径",
+      "passphraseLabel": "口令（若已加密）",
+      "passphrasePlaceholder": "输入知识包口令",
+      "previewButton": "预览知识包",
+      "previewTitle": "导入预览",
+      "rebindFolders": "重绑项目目录",
+      "confirmVerified": "对证据可校验的经验保持已确认状态",
+      "applyButton": "应用导入",
+      "done": "已导入（{confirmed} 条已确认，{needsReview} 条待复核，{skipped} 条跳过）。"
+    }
+  },
+  "RemoteAccess": {
+    "title": "远程访问",
+    "subtitle": "配置显式监听模式、EasyTier 适配器、单写者常驻主机状态与移动端 L3 能力。",
+    "refresh": "刷新",
+    "accessModeTitle": "访问模式与端点",
+    "modeLocalOnly": "仅本机",
+    "modeLanExplicit": "局域网显式",
+    "modeEasyTierOnly": "仅 EasyTier",
+    "selectedAddress": "监听 IP 地址",
+    "port": "端口",
+    "externalUrl": "外部地址（可选）",
+    "tlsMode": "TLS 模式",
+    "tlsNone": "无 (HTTP)",
+    "tlsProxy": "代理 TLS (HTTPS)",
+    "easytierTitle": "EasyTier 适配器",
+    "adapterExternal": "外部已有客户端",
+    "adapterManaged": "应用托管",
+    "networkName": "网络名称",
+    "binaryPath": "EasyTier 二进制路径",
+    "validate": "校验端点",
+    "save": "保存配置",
+    "validatedOk": "端点校验通过：{endpoint}",
+    "savedOk": "远程访问配置已保存。",
+    "qrTitle": "仅地址二维码状态",
+    "qrValid": "有效",
+    "qrInvalidated": "已失效",
+    "qrAddressOnlyNote": "二维码仅包含地址，绝不包含长期令牌或凭据。",
+    "residentHostTitle": "常驻主机（单写者）",
+    "engineHere": "本机",
+    "engineElsewhere": "其它进程",
+    "lockState": "锁状态",
+    "writable": "可写",
+    "readOnly": "只读",
+    "mobileCapabilitiesTitle": "移动端 L3 能力",
+    "capCreateTask": "创建任务",
+    "capApproveDispatch": "批准派发",
+    "capStopRetryAccept": "停止 / 重试 / 验收",
+    "capMergePublish": "合并 / 发布",
+    "capTerminalWrite": "终端写入",
+    "yes": "是",
+    "no": "否",
+    "revokeAuthTitle": "吊销远程鉴权",
+    "revokeAuthDesc": "立即轮换远程访问令牌，不会中止正在运行的宿主任务。",
+    "lastRevokedAt": "上次吊销时间：{time}",
+    "revokeAuthButton": "吊销鉴权",
+    "authRevokedOk": "远程鉴权令牌已轮换。"
   }
 }

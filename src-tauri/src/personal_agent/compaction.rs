@@ -32,13 +32,17 @@ pub const AUTO_COMPACT_COOLDOWN: chrono::Duration = chrono::Duration::seconds(12
 /// behind another attempt.
 ///
 /// `cooldown` is an automatic attempt that just settled: no second automatic
-/// one until it ends. A forced one (an overflow) and the owner's go through.
+/// one until it ends. `stale` is a frame whose `(epoch, seq)` was already
+/// consumed by the last automatic compaction attempt: even after cooldown ends,
+/// auto-compaction waits for a newer `UsageUpdate` frame. A forced one (an
+/// overflow) and the owner's go through.
 pub fn decide(
     forced: bool,
     threshold: i32,
     paused: bool,
     skip_once: bool,
     cooldown: bool,
+    stale: bool,
     percent: Option<f64>,
 ) -> PreDelivery {
     if skip_once {
@@ -56,10 +60,22 @@ pub fn decide(
     if cooldown {
         return PreDelivery::Deliver("cooldown");
     }
+    if stale {
+        return PreDelivery::Deliver("stale_frame");
+    }
     match percent {
         None => PreDelivery::Deliver("usage_unknown"),
         Some(p) if compact::trips_threshold(p, threshold) => PreDelivery::Compact { forced: false },
         Some(_) => PreDelivery::Deliver("below"),
+    }
+}
+
+/// Whether `current` is the same or an older frame on the same stream as the
+/// sample already consumed by the last automatic compaction attempt.
+pub fn is_stale_for_auto(last_auto: Option<UsageSample>, current: Option<UsageSample>) -> bool {
+    match (last_auto, current) {
+        (Some(prev), Some(now)) => now.epoch == prev.epoch && now.seq <= prev.seq,
+        _ => false,
     }
 }
 
@@ -139,6 +155,11 @@ pub struct Streaks {
     /// epoch and seq — not by its numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_settled: Option<UsageSample>,
+    /// The usage sample already consumed by the last automatic compaction
+    /// attempt. Prevents re-triggering on the exact same stale frame after
+    /// cooldown expires when no new `UsageUpdate` frame has arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_auto_sample: Option<UsageSample>,
 }
 
 /// How many unhelpful compactions in a row pause auto-compaction.
@@ -148,6 +169,9 @@ impl Streaks {
     /// Record how an auto-compaction ended, and the sample it settled on
     /// (`None` when no live reading is known). Returns whether to pause.
     pub fn after_compaction(&mut self, succeeded: bool, settled: Option<UsageSample>) -> bool {
+        if settled.is_some() {
+            self.last_auto_sample = settled;
+        }
         if succeeded {
             self.failures = 0;
             self.judge_next_turn = true;
@@ -249,23 +273,23 @@ mod tests {
     #[test]
     fn the_decision_follows_the_kanban_threshold() {
         assert_eq!(
-            decide(false, 70, false, false, false, Some(70.0)),
+            decide(false, 70, false, false, false, false, Some(70.0)),
             PreDelivery::Compact { forced: false }
         );
         assert_eq!(
-            decide(false, 70, false, false, false, Some(69.9)),
+            decide(false, 70, false, false, false, false, Some(69.9)),
             PreDelivery::Deliver("below")
         );
         assert_eq!(
-            decide(false, 0, false, false, false, Some(99.0)),
+            decide(false, 0, false, false, false, false, Some(99.0)),
             PreDelivery::Deliver("disabled")
         );
         assert_eq!(
-            decide(false, 70, true, false, false, Some(99.0)),
+            decide(false, 70, true, false, false, false, Some(99.0)),
             PreDelivery::Deliver("paused")
         );
         assert_eq!(
-            decide(false, 70, false, false, false, None),
+            decide(false, 70, false, false, false, false, None),
             PreDelivery::Deliver("usage_unknown")
         );
     }
@@ -273,17 +297,17 @@ mod tests {
     #[test]
     fn an_overflow_forces_one_compaction_past_the_pause() {
         assert_eq!(
-            decide(true, 0, true, false, false, None),
+            decide(true, 0, true, false, false, false, None),
             PreDelivery::Compact { forced: true }
         );
-        // A forced one goes past the cooldown too.
+        // A forced one goes past the cooldown and stale-frame guard too.
         assert_eq!(
-            decide(true, 70, false, false, true, Some(99.0)),
+            decide(true, 70, false, false, true, true, Some(99.0)),
             PreDelivery::Compact { forced: true }
         );
         // …but never twice in a row: the batch waiting for it goes out next.
         assert_eq!(
-            decide(true, 70, false, true, false, Some(99.0)),
+            decide(true, 70, false, true, false, false, Some(99.0)),
             PreDelivery::Deliver("skipped_after_attempt")
         );
     }
@@ -291,18 +315,82 @@ mod tests {
     #[test]
     fn one_automatic_attempt_silences_the_next_until_the_cooldown_ends() {
         assert_eq!(
-            decide(false, 70, false, false, true, Some(99.0)),
+            decide(false, 70, false, false, true, false, Some(99.0)),
             PreDelivery::Deliver("cooldown")
         );
         // Off is off: the cooldown has nothing to silence.
         assert_eq!(
-            decide(false, 0, false, false, true, Some(99.0)),
+            decide(false, 0, false, false, true, false, Some(99.0)),
             PreDelivery::Deliver("disabled")
         );
         assert_eq!(
-            decide(false, 70, false, false, true, Some(69.0)),
+            decide(false, 70, false, false, true, false, Some(69.0)),
             PreDelivery::Deliver("cooldown")
         );
+    }
+
+    #[test]
+    fn a_stale_frame_blocks_auto_compaction_after_cooldown_until_newer_seq_arrives() {
+        let mut s = Streaks::default();
+        let consumed = sample(1, 5, 100_000);
+        assert!(!s.after_compaction(true, Some(consumed)));
+        assert_eq!(s.last_auto_sample, Some(consumed));
+
+        // Same frame or older seq on the same epoch is stale even once cooldown expires.
+        assert!(is_stale_for_auto(s.last_auto_sample, Some(sample(1, 5, 100_000))));
+        assert!(is_stale_for_auto(s.last_auto_sample, Some(sample(1, 4, 100_000))));
+        assert_eq!(
+            decide(
+                false,
+                70,
+                false,
+                false,
+                false,
+                is_stale_for_auto(s.last_auto_sample, Some(sample(1, 5, 100_000))),
+                Some(90.0),
+            ),
+            PreDelivery::Deliver("stale_frame")
+        );
+
+        // Newer seq with equal size can evaluate once cooldown allows.
+        let newer = sample(1, 6, 100_000);
+        assert!(!is_stale_for_auto(s.last_auto_sample, Some(newer)));
+        assert_eq!(
+            decide(
+                false,
+                70,
+                false,
+                false,
+                false,
+                is_stale_for_auto(s.last_auto_sample, Some(newer)),
+                Some(90.0),
+            ),
+            PreDelivery::Compact { forced: false }
+        );
+
+        // Cross-connection (epoch change) is a fresh stream, not stale.
+        let new_epoch = sample(2, 1, 100_000);
+        assert!(!is_stale_for_auto(s.last_auto_sample, Some(new_epoch)));
+
+        // Forced overflow still bypasses stale-frame skip.
+        assert_eq!(
+            decide(true, 70, false, false, false, true, Some(90.0)),
+            PreDelivery::Compact { forced: true }
+        );
+    }
+
+    #[test]
+    fn legacy_persisted_streaks_without_last_auto_sample_parse_cleanly() {
+        let s: Streaks = serde_json::from_str(
+            r#"{"ineffective":2,"failures":0,"judge_next_turn":false}"#,
+        )
+        .unwrap();
+        assert_eq!(s.ineffective, 2);
+        assert_eq!(s.failures, 0);
+        assert!(!s.judge_next_turn);
+        assert_eq!(s.judge_settled, None);
+        assert_eq!(s.last_auto_sample, None);
+        assert!(!is_stale_for_auto(s.last_auto_sample, Some(sample(1, 1, 100_000))));
     }
 
     #[test]

@@ -252,6 +252,11 @@ pub struct WorkTaskConfig {
     /// editing this afterwards cannot re-base a task that already ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// When `Some(false)`, unattended project auto-merge must NOT merge this
+    /// task automatically (so a single plan step's approval is never silently
+    /// widened into an unattended merge). Manual merge by the owner is unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_auto_merge: Option<bool>,
     /// The role assistant a personal-agent dispatch runs this task as — its
     /// name as it was at dispatch, for the card. Display only; the agent and
     /// options above are what runs.

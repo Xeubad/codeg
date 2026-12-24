@@ -44,6 +44,8 @@ pub mod custom_agents;
 pub mod custom_skills;
 pub mod deepseek_settings;
 pub mod delegation;
+pub mod dev_workbench;
+pub mod experience;
 pub mod experts;
 pub mod feedback;
 #[cfg(feature = "tauri-runtime")]
@@ -68,6 +70,7 @@ pub mod harness_plugins;
 pub mod harness_skills;
 /// The update check of what was installed from Harness (both runtimes).
 pub mod harness_updates;
+pub mod knowledge_backup;
 /// Folder commands set to run on the desktop's own machine ("Run on this
 /// computer"), even from a remote-desktop window. Desktop-only by design.
 #[cfg(feature = "tauri-runtime")]
@@ -79,6 +82,7 @@ pub mod mcp;
 /// writer of those files takes.
 pub mod mcp_engine;
 pub mod mcp_service;
+pub mod model_policy;
 pub mod model_provider;
 pub mod office_tools;
 /// OpenCode 2's provider credentials, through OpenCode's own API (both
@@ -91,8 +95,10 @@ pub mod personal_agent;
 pub mod notification;
 pub mod pet;
 pub mod project_boot;
+pub mod project_team;
 pub mod question;
 pub mod quick_messages;
+pub mod remote_access;
 #[cfg(feature = "tauri-runtime")]
 pub mod remote_proxy;
 #[cfg(feature = "tauri-runtime")]

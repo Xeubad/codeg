@@ -90,6 +90,14 @@ pub struct Model {
     /// at all — one changed since waits for the owner to confirm again.
     #[sea_orm(column_type = "Text", nullable)]
     pub work_snapshot: Option<String>,
+    /// Git branch pinned when a `task` step was laid out or re-confirmed.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub base_branch: Option<String>,
+    /// Git HEAD commit SHA captured alongside `base_branch`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub base_sha: Option<String>,
+    /// Whether the project's main checkout had uncommitted changes when probed.
+    pub base_dirty: bool,
     pub dispatch_id: Option<i32>,
     pub message_id: Option<i32>,
     pub attempt: i32,

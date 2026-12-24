@@ -25,6 +25,7 @@ import { useWorkbenchRouteStore } from "@/stores/workbench-route-store"
 export type WorkbenchRouteId =
   | "conversations"
   | "personalAgent"
+  | "devWorkbench"
   | "automations"
   | "tasks"
   | "forge"

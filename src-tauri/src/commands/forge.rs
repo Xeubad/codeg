@@ -1710,6 +1710,7 @@ pub async fn create_forge_task(
         // brings its own (the review's base ref), and an issue starts from the
         // project folder's checkout.
         base_branch: None,
+        allow_auto_merge: None,
         executor_name: None,
         // Frozen by the service create path (an explicit agent verbatim, else
         // the folder's task settings as they are now).
@@ -2019,6 +2020,7 @@ pub async fn create_forge_issues_task(
             .is_report()
             .then(|| crate::models::DELIVERABLE_REPORT.to_string()),
         base_branch: None,
+        allow_auto_merge: None,
         executor_name: None,
         // Frozen by the service create path (an explicit agent verbatim, else
         // the folder's task settings as they are now).

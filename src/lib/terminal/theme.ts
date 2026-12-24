@@ -25,6 +25,20 @@ const DARK_THEME: ITheme = {
   brightWhite: "#ffffff",
 }
 
+export const WORKBENCH_FONT = '"JetBrains Mono", "SF Mono", Menlo, monospace'
+export const WORKBENCH_THEME: ITheme = {
+  ...DARK_THEME,
+  background: "#101216",
+  foreground: "#d8dee9",
+  cursor: "#a6e3a1",
+  cursorAccent: "#101216",
+  selectionBackground: "#354052",
+  brightBlack: "#87909f",
+  green: "#a6e3a1",
+  cyan: "#89dceb",
+  blue: "#89b4fa",
+}
+
 const LIGHT_THEME: ITheme = {
   background: "#ffffff",
   foreground: "#1a1a1a",

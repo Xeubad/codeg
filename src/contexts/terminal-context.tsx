@@ -618,6 +618,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleTerminalHotkeys = (event: KeyboardEvent) => {
       if (!isOpen) return
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-task-pty]")
+      )
+        return
 
       const targetInTerminal = isInTerminalRegion(event.target)
       const activeElementInTerminal = isInTerminalRegion(document.activeElement)

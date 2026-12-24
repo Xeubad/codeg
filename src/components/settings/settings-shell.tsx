@@ -15,6 +15,7 @@ import {
   GitBranch,
   Globe,
   Keyboard,
+  Layers,
   Menu,
   MessageSquareText,
   MonitorCog,
@@ -23,6 +24,7 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
+  Wifi,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { usePathname } from "next/navigation"
@@ -46,6 +48,7 @@ interface SettingsNavItem {
     | "appearance"
     | "agents"
     | "model_providers"
+    | "agent_models"
     | "collaboration"
     | "browser"
     | "computer_use"
@@ -55,6 +58,7 @@ interface SettingsNavItem {
     | "chat_channels"
     | "system"
     | "web_service"
+    | "remote_access"
     | "logs"
   icon: ComponentType<{ className?: string }>
 }
@@ -84,6 +88,11 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     href: "/settings/model-providers",
     labelKey: "model_providers",
     icon: Server,
+  },
+  {
+    href: "/settings/agent-models",
+    labelKey: "agent_models",
+    icon: Layers,
   },
   {
     href: "/settings/quick-messages",
@@ -121,6 +130,11 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     icon: Globe,
   },
   {
+    href: "/settings/remote-access",
+    labelKey: "remote_access",
+    icon: Wifi,
+  },
+  {
     href: "/settings/logs",
     labelKey: "logs",
     icon: FileSpreadsheet,
@@ -150,7 +164,9 @@ export function settingsNavItemsFor(
   env: TransportEnvironment
 ): SettingsNavItem[] {
   return SETTINGS_NAV_ITEMS.filter(
-    (item) => !(item.labelKey === "web_service" && env === "web")
+    (item) =>
+      item.labelKey !== "remote_access" &&
+      !(item.labelKey === "web_service" && env === "web")
   )
 }
 

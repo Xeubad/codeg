@@ -64,7 +64,9 @@
       "browser": "Uso del navegador",
       "computer_use": "Uso del ordenador",
       "quick_messages": "Mensajes rápidos",
-      "logs": "Registros de ejecución"
+      "logs": "Registros de ejecución",
+      "agent_models": "Agente y Modelo",
+      "remote_access": "Remote Access"
     }
   },
   "AppearanceSettings": {
@@ -2489,7 +2491,8 @@
       "sectionAssistants": "Asistentes",
       "timeGroupPrioritiesTooltip": "Incluye sesiones actualmente en ejecución",
       "recentGroupingModeTime": "Cambiar a agrupación por fecha",
-      "recentGroupingModeFlat": "Cambiar a lista plana"
+      "recentGroupingModeFlat": "Cambiar a lista plana",
+      "devWorkbench": "Mesa de Desarrollo"
     },
     "conversation": {
       "reloadFailed": "No se pudo recargar la conversación: {message}",
@@ -10521,7 +10524,9 @@
         "usage_unknown": "Omitido: uso desconocido",
         "no_command": "Omitido: sin comando de compactación",
         "paused": "Omitido: en pausa en esta sesión",
-        "skipped_after_attempt": "Entregado justo después de una compactación"
+        "skipped_after_attempt": "Entregado justo después de una compactación",
+        "cooldown": "Omitido: compactación automática en enfriamiento",
+        "stale_frame": "Omitido: esperando una nueva lectura de uso"
       },
       "paused": "Compactación automática en pausa en esta sesión",
       "resume": "Reanudar",
@@ -13326,7 +13331,25 @@
         "depends_on": "de qué depende",
         "kind": "tipo de trabajo"
       },
-      "self": "él mismo"
+      "self": "él mismo",
+      "inquiry": "Consulta por mensaje",
+      "unknown": "Desconocido",
+      "workAgent": "Work Agent: {agent}",
+      "workModel": "Modelo: {model}",
+      "configChanged": "Cambio de configuración: {summary}",
+      "where": {
+        "task": "worktree aislado",
+        "session": "directorio actual",
+        "chat": "sin proyecto"
+      },
+      "deliverable": {
+        "change": "Cambio de código",
+        "report": "Informe",
+        "unknown": "Entregable: Desconocido"
+      },
+      "baseBranch": "Base: {branch}",
+      "baseBranchSha": "Base: {branch} @ {sha}",
+      "baseDirtyWarning": "Los cambios sin confirmar en la copia principal no entrarán en el nuevo worktree"
     },
     "tidy": {
       "title": {
@@ -13692,5 +13715,529 @@
       "rateLimited": "SRN pidió a Codeg esperar antes de reintentar.",
       "server": "SRN respondió con un error."
     }
+  },
+  "AgentModelCenter": {
+    "sectionTitle": "Centro de Agentes y Modelos",
+    "sectionDescription": "Configure scoped Brain and Work Agent models with fixed models or optional Magpie routing groups. Scoped saves never mutate global CLI settings or running tasks.",
+    "loading": "Loading model policies...",
+    "loadFailed": "Failed to load model policies",
+    "saveSuccess": "Model policy saved",
+    "saveFailed": "Failed to save model policy",
+    "resetSuccess": "Override cleared",
+    "unconfigured": "Unconfigured",
+    "winningSource": "Source",
+    "budgetCap": "Budget cap",
+    "warningsCount": "{count} warning(s)",
+    "columns": {
+      "brain": "Brain",
+      "work": "Work Agent"
+    },
+    "sections": {
+      "globalPa": "Global Personal Agent",
+      "projects": "Projects (Lead & Members)",
+      "globalTemplates": "Global Role Templates"
+    },
+    "projectStatus": {
+      "enabled": "Team enabled",
+      "disabled": "Team disabled"
+    },
+    "entryKinds": {
+      "global_pa": "Global PA",
+      "global_template": "Template",
+      "project_lead": "Project Lead",
+      "project_member": "Member"
+    },
+    "providers": {
+      "directCount": "Direct providers: {count}",
+      "magpieConnected": "Magpie connected ({count})",
+      "magpieOptionalUninstalled": "Magpie not configured (optional)"
+    },
+    "filters": {
+      "scopeLabel": "Filter scope",
+      "all": "All scopes",
+      "globalPa": "Global Personal Agent",
+      "globalTemplates": "Global Role Templates",
+      "projectOption": "Project: {name}"
+    },
+    "modes": {
+      "inherit": "Inherit",
+      "fixed": "Fixed Model",
+      "magpie_group": "Magpie Routing Group"
+    },
+    "channels": {
+      "direct_provider": "Direct Provider",
+      "magpie": "Magpie",
+      "native_cli": "Native CLI"
+    },
+    "fallbacks": {
+      "none": "No fallback",
+      "explicit_only": "Explicit fallback only",
+      "approved_group": "Approved group fallback"
+    },
+    "layers": {
+      "none": "None",
+      "approved_snapshot": "Approved Snapshot",
+      "project_member": "Project Member",
+      "project_default": "Project Default",
+      "global_template": "Global Template",
+      "bot_brain": "Assistant Brain",
+      "bot_work": "Assistant Work"
+    },
+    "guarantees": {
+      "verified_fixed": "Verified Fixed",
+      "routed_group": "Routed Group",
+      "unverified_native_cli": "Unverified Native CLI",
+      "unknown": "Unknown"
+    },
+    "isolation": {
+      "session_level": "Session-Level Isolation",
+      "process_env": "Process Env Isolation",
+      "unsupported_concurrent": "Concurrent Heterogeneous Restricted"
+    },
+    "actions": {
+      "refresh": "Actualizar",
+      "configure": "Configurar",
+      "editOverride": "Editar anulación",
+      "inspectEffective": "Inspeccionar configuración efectiva",
+      "save": "Guardar",
+      "cancel": "Cancelar",
+      "clearOverride": "Quitar anulación",
+      "close": "Cerrar"
+    },
+    "editor": {
+      "title": "Edit Model Policy",
+      "editingTitle": "Configure {name} ({purpose})",
+      "isolationNotice": "Changes apply only to this scope and future runs; global agent settings and running dispatches are never mutated.",
+      "mode": "Mode",
+      "channel": "Channel",
+      "executor": "Executor",
+      "provider": "Provider",
+      "fixedModel": "Fixed Model",
+      "fixedModelPlaceholder": "Enter model ID (e.g. deepseek-reasoner, gpt-5.4)",
+      "quickPresets": "Quick suggestions",
+      "magpieGroup": "Magpie Routing Group",
+      "magpieGroupPlaceholder": "Enter routing group name",
+      "magpieMissingHint": "Magpie is not configured yet. You can still use Fixed Model with Direct Providers without installing Magpie.",
+      "reasoningEffort": "Reasoning Effort",
+      "fallbackPolicy": "Fallback Policy",
+      "budgetUsd": "Budget Cap (USD)",
+      "maxTokens": "Max Tokens / Task",
+      "inheritOption": "Inherit",
+      "noneOption": "None / Auto",
+      "nativeCliWarning": "Native CLI channels cannot verify the final upstream model and restrict concurrent heterogeneous models across projects."
+    },
+    "validation": {
+      "fixedModelRequired": "Please enter a fixed model ID",
+      "magpieGroupRequired": "Please enter a Magpie routing group",
+      "invalidBudget": "Budget limit must be a non-negative number",
+      "invalidTokens": "Max tokens must be a positive integer"
+    },
+    "inspect": {
+      "title": "Effective Model Policy",
+      "heading": "Effective config: {name} ({purpose})",
+      "subtitle": "Resolved via 4-layer priority (Approved Snapshot > Project Member > Project Default > Global Template) with strict cap intersection.",
+      "winningLayer": "Winning Layer",
+      "observableGuarantee": "Observable Guarantee",
+      "isolationLevel": "Isolation Level",
+      "budgetIntersection": "Budget Cap Intersection",
+      "noCap": "No cap",
+      "receiptPreview": "Receipt Preview",
+      "selectedModel": "Selected Model",
+      "approvedPolicy": "Approved Policy",
+      "observableActualModel": "Observable Actual Model",
+      "warnings": "Warnings",
+      "layerChain": "4-Layer Resolution Chain",
+      "winnerBadge": "Winner",
+      "notSet": "Not set"
+    }
+  },
+  "DevWorkbench": {
+    "title": "Dev Workbench",
+    "loading": "Loading…",
+    "cancel": "Cancel",
+    "nav": {
+      "homeGlobalPa": "Global PA Home",
+      "projects": "Projects",
+      "noOpenProjects": "No open projects",
+      "projectWorkspace": "Project Team",
+      "projectLead": "Project Lead"
+    },
+    "tabs": {
+      "models": "Model Center",
+      "peek": "Peek",
+      "keep": "Keep",
+      "closePeek": "Close Peek (Esc)",
+      "closeTab": "Close Tab",
+      "closePeekLayout": "Close Peek (Esc)",
+      "closeTabLayout": "Close Tab",
+      "experience": "Experiencia"
+    },
+    "toolbar": {
+      "toggleRightPane": "Toggle Diff & Evidence Pane",
+      "toggleBottomPane": "Toggle Terminal & Logs Pane",
+      "refresh": "Refresh Workbench"
+    },
+    "home": {
+      "heading": "Global Personal Assistant Hub",
+      "subtitle": "Track project progress deterministically, author editable Handoff Cards, and hand off draft plans to each Project Lead.",
+      "projectProgress": "Project Progress",
+      "globalPendingDecisions": "Pending Owner Decisions",
+      "counts": {
+        "running": "{count} running",
+        "decisions": "{count} pending",
+        "blockers": "{count} blockers",
+        "delivered": "{count} delivered"
+      }
+    },
+    "project": {
+      "pathChangedWarning": "Project folder path changed since team setup. Confirm the new path before dispatching new work.",
+      "confirmPathChange": "Confirm Path Change",
+      "pathChangeConfirmed": "Project path change confirmed.",
+      "notLoaded": "Select a project to load its workbench."
+    },
+    "team": {
+      "enabledBadge": "Team Active",
+      "optInBadge": "Opt-in",
+      "setupTitle": "Enable Project Team (Opt-in)",
+      "setupSubtitle": "Assign a Project Lead and pick which built-in role templates to seed. Existing projects are never auto-enabled.",
+      "leadBotLabel": "Project Lead Assistant",
+      "noBots": "No assistants available",
+      "selectLeadFirst": "Select a Project Lead assistant first.",
+      "enableAction": "Enable Project Team",
+      "enabledSuccess": "Project team enabled."
+    },
+    "sections": {
+      "blockers": "Blockers",
+      "noBlockers": "No active blockers.",
+      "pendingDecisions": "Pending Decisions",
+      "noPendingDecisions": "No pending decisions.",
+      "plans": "Plans & Step Dependencies",
+      "noPlans": "No project plans yet.",
+      "deliveries": "Deliveries & Evidence",
+      "noDeliveries": "No deliveries recorded yet.",
+      "members": "Team Members"
+    },
+    "actions": {
+      "inspect": "Inspect"
+    },
+    "memberStatus": {
+      "pending": "Pending",
+      "running": "Running",
+      "delivered": "Delivered",
+      "idle": "Idle"
+    },
+    "member": {
+      "unconfigured": "Unconfigured",
+      "unread": "Unread updates",
+      "finished": "Finished",
+      "accepted": "Accepted",
+      "nonGoals": "Non-goals",
+      "bindingsTitle": "Runtime Bindings",
+      "inspectDiff": "Inspect Diff",
+      "inspectEvidence": "Inspect Evidence",
+      "inspectLogs": "Inspect Logs",
+      "openOriginalSession": "Open Session",
+      "openTaskBoard": "Open Task Board",
+      "subsessionsTitle": "Sub-session Phases",
+      "noSubsessions": "No sub-session phases recorded.",
+      "executionControlTitle": "Execution Control",
+      "layoutVsControlNotice": "Closing Peek or closing a Tab only changes local layout and never cancels running work.",
+      "stopDispatch": "Stop Dispatch",
+      "stopConfirmPrompt": "Stop dispatch d{dispatchId}? This explicitly stops the active run.",
+      "confirmStopAction": "Confirm Stop",
+      "stopRequested": "Stop request sent.",
+      "notFound": "Team member not found in this project."
+    },
+    "delivery": {
+      "diffStats": "{files} files · +{additions} / -{deletions}"
+    },
+    "evidence": {
+      "verified": "Verified",
+      "needsVerification": "Needs verification",
+      "statusLabel": "Status",
+      "acceptanceLabel": "Acceptance",
+      "none": "None",
+      "unverifiedHint": "Supporting task evidence or acceptance checks are missing or unverified. Inspect the worktree diff before accepting."
+    },
+    "leadDraft": {
+      "label": "Project Lead Notes & Draft",
+      "placeholder": "Draft next instructions or decisions for this project (saved per project ID)…"
+    },
+    "handoff": {
+      "editorTitle": "Editable Handoff Card",
+      "editorSubtitle": "Define scope, constraints, and acceptance criteria. Accepting creates a Draft plan owned by the Project Lead.",
+      "draftOnlyBadge": "Draft Plan Only",
+      "targetProject": "Target Project",
+      "noProjects": "No open projects",
+      "titleLabel": "Handoff Title",
+      "titlePlaceholder": "e.g. Implement OAuth token refresh",
+      "goalLabel": "Goal & Context",
+      "goalPlaceholder": "Describe what needs to be delivered and why…",
+      "constraintsLabel": "Constraints",
+      "nonGoalsLabel": "Non-goals",
+      "acceptanceLabel": "Acceptance Criteria",
+      "onePerLine": "One item per line",
+      "submitAction": "Save Handoff Card",
+      "selectProjectFirst": "Select a target project first.",
+      "titleAndGoalRequired": "Title and goal are required.",
+      "saved": "Handoff card saved.",
+      "activeListTitle": "Active Handoffs",
+      "empty": "No active handoff cards.",
+      "member": "Miembro ejecutor",
+      "unbound": "Sin vincular",
+      "noBoundMember": "Vincula un asistente a un miembro activo antes de aceptar.",
+      "acceptToDraft": "Accept to Draft Plan",
+      "acceptedPlan": "Created Draft Plan #{planId}.",
+      "openProject": "Open Project",
+      "deltaSummary": "Updated from v{version}: {fields}"
+    },
+    "rightPane": {
+      "files": "Files",
+      "diff": "Git Diff",
+      "evidence": "Evidence",
+      "close": "Close right pane",
+      "noTaskBound": "No task or worktree bound yet.",
+      "selectTaskForFiles": "Select a member, step, or delivery with a bound task to view changed files.",
+      "missingBaseline": "Falta la referencia de Git de la tarea.",
+      "missingWorktree": "No hay un árbol de trabajo vinculado.",
+      "readFailed": "No se pudieron leer los cambios: {reason}",
+      "taskChanged": "La ejecución o el árbol de trabajo ha cambiado. Actualiza el proyecto.",
+      "noChangedFiles": "No changed files reported for this task.",
+      "selectTaskForDiff": "Select a member, step, or delivery with a bound task to view Git diff.",
+      "noDiffAvailable": "No unified diff available for this task.",
+      "noEvidenceBound": "No verified delivery evidence is bound to the current selection."
+    },
+    "pty": {
+      "session": "Sesión",
+      "unbound": "Sin terminal vinculado",
+      "create": "Nuevo terminal",
+      "stop": "Detener terminal",
+      "ghostty": "Abrir en Ghostty",
+      "external": "Ghostty se ejecuta por separado. No se sincronizan entradas ni salidas.",
+      "notInstalled": "Ghostty no está instalado.",
+      "focus": "Ampliar terminal",
+      "restore": "Restaurar vista dividida",
+      "stale": "El vínculo ha cambiado. Actualiza la tarea."
+    },
+    "bottomPane": {
+      "terminal": "Terminal",
+      "output": "Output",
+      "logs": "Logs",
+      "close": "Close bottom pane",
+      "terminalBound": "Bound strictly to worktree folder #{worktreeId}",
+      "terminalUnbound": "No worktree bound. Select a task to bind terminal context by ID.",
+      "terminalIsolationNote": "Terminal binding strictly follows worktree folder ID and never guesses by project name.",
+      "noTaskBound": "Select a task-bound member or step to inspect output logs.",
+      "noLogs": "No task events logged yet."
+    }
+  },
+  "MemberExperience": {
+    "title": "Member Experience & 4-Layer Memory",
+    "subtitle": "Manage L1 Global, L2 Project, L3 Member, and L4 Task experience lifecycle with deterministic recall and strict context budgeting.",
+    "loading": "Loading…",
+    "badges": {
+      "zeroModelCalls": "0 model calls",
+      "autoReflectOff": "Auto-reflection OFF",
+      "private": "Private",
+      "crossProject": "Cross-project"
+    },
+    "actions": {
+      "rememberThis": "Remember this",
+      "refresh": "Refresh",
+      "cancel": "Cancel",
+      "createCandidate": "Save candidate",
+      "confirm": "Confirm",
+      "edit": "Edit",
+      "reject": "Reject",
+      "saveNewVersion": "Save new version",
+      "crossProjectToggle": "Cross-project reuse",
+      "editNewVersion": "Edit (v+1)",
+      "revoke": "Revoke",
+      "delete": "Delete"
+    },
+    "filters": {
+      "layer": "Layer",
+      "status": "Status",
+      "member": "Member",
+      "allMembers": "All members",
+      "projectScope": "Project #{folderId}"
+    },
+    "layers": {
+      "all": "All layers",
+      "l1_global": "L1 Global",
+      "l2_project": "L2 Project",
+      "l3_member": "L3 Member",
+      "l4_task": "L4 Task"
+    },
+    "statuses": {
+      "all": "All",
+      "candidate": "Candidate",
+      "confirmed": "Confirmed",
+      "needs_review": "Needs review",
+      "revoked": "Revoked",
+      "deleted": "Deleted"
+    },
+    "fields": {
+      "layer": "Memory layer",
+      "moduleScope": "Module scope",
+      "taskType": "Task type",
+      "title": "Title",
+      "body": "Experience guidance",
+      "applicability": "Applicability",
+      "keywords": "Keywords (comma-separated)",
+      "privateMarked": "Mark as private (never cross-project)",
+      "crossProjectAllowed": "Allow cross-project reuse"
+    },
+    "create": {
+      "heading": "Add Experience Candidate",
+      "titlePlaceholder": "Concise rule or lesson learned",
+      "bodyPlaceholder": "Actionable guidance backed by verified task evidence…",
+      "applicabilityPlaceholder": "When and where this experience applies"
+    },
+    "editor": {
+      "confirmHeading": "Edit & Confirm Candidate",
+      "editHeading": "Edit Experience (Creates New Version)"
+    },
+    "hints": {
+      "privateBlocksCrossProject": "Private experiences cannot enable cross-project reuse."
+    },
+    "sections": {
+      "candidates": "Candidate Review Queue",
+      "active": "Managed Experiences"
+    },
+    "empty": {
+      "candidates": "No pending experience candidates.",
+      "active": "No experiences match the current filters."
+    },
+    "meta": {
+      "sourceTask": "Task #{taskId} · Round {round}"
+    },
+    "evidence": {
+      "label": "Verified Evidence"
+    },
+    "conflicts": {
+      "bannerTitle": "Conflict detected with {count} active experience(s)"
+    },
+    "taskUsed": {
+      "title": "Used in This Task",
+      "dispatchIdLabel": "Dispatch ID",
+      "dispatchIdPlaceholder": "Dispatch ID",
+      "load": "Load",
+      "empty": "Enter a dispatch ID to inspect experiences recalled for that task.",
+      "emptyForDispatch": "No experiences were recalled for dispatch #{dispatchId}."
+    },
+    "preview": {
+      "title": "Preview Recall & Budget",
+      "run": "Preview Recall",
+      "modulePlaceholder": "Module scope (e.g. src/auth)",
+      "taskTypePlaceholder": "Task type (e.g. bugfix)",
+      "queryLabel": "Task query",
+      "queryPlaceholder": "Describe the task to test deterministic recall…",
+      "keywordsPlaceholder": "Keywords (comma-separated)",
+      "window": "Window",
+      "occupied": "Occupied",
+      "required": "Required",
+      "attachments": "Attachments",
+      "reserve": "Reserve",
+      "windowReliable": "Window reliable",
+      "allowCrossProject": "Allow cross-project reuse",
+      "budgetFormula": "Budget {budget} = min({hardCap}, 2%={percentCap}, rem={remaining})",
+      "itemsCount": "Items {count}/{max}",
+      "usedTokens": "Used {used}/{budget} tok",
+      "noItemsMatched": "0 experiences attached (no relevant match or budget is 0)."
+    },
+    "validation": {
+      "titleAndBodyRequired": "Title and guidance body are required.",
+      "invalidDispatchId": "Enter a valid positive dispatch ID."
+    },
+    "toasts": {
+      "deduplicated": "Identical experience already exists; reused existing entry.",
+      "candidateCreated": "Experience candidate saved.",
+      "confirmed": "Experience confirmed.",
+      "rejected": "Candidate rejected.",
+      "versionUpdated": "Saved as a new experience version.",
+      "revoked": "Experience revoked and immediately excluded from recall.",
+      "deleted": "Experience deleted and body cleared."
+    }
+  },
+  "KnowledgeBackup": {
+    "title": "Personal Knowledge Backup",
+    "description": "Export or migrate persona, memory, project team configs, and confirmed experiences with optional AES-256-GCM encryption.",
+    "noCredentialsNotice": "No API keys, SSH keys, device pairings, execution locks, or active approvals are ever exported or inherited.",
+    "scopes": {
+      "persona": "PA Persona",
+      "memory": "PA Memory",
+      "project": "Project Knowledge",
+      "team": "Team Config",
+      "experiences": "Member Experiences",
+      "evidence": "Minimal Evidence"
+    },
+    "export": {
+      "heading": "Export Knowledge Package",
+      "pathLabel": "Destination Path",
+      "passphraseLabel": "Passphrase (optional)",
+      "passphrasePlaceholder": "Leave blank for unencrypted package",
+      "button": "Export Package",
+      "done": "Exported to {path} ({count} experiences, {warnings} secret warnings)."
+    },
+    "import": {
+      "heading": "Preview & Import Package",
+      "pathLabel": "Package Path",
+      "passphraseLabel": "Passphrase (if encrypted)",
+      "passphrasePlaceholder": "Enter package passphrase",
+      "previewButton": "Preview Package",
+      "previewTitle": "Import Preview",
+      "rebindFolders": "Rebind Project Folders",
+      "confirmVerified": "Confirm experiences with verifiable bundled evidence",
+      "applyButton": "Apply Import",
+      "done": "Imported ({confirmed} confirmed, {needsReview} needs review, {skipped} skipped)."
+    }
+  },
+  "RemoteAccess": {
+    "title": "Remote Access",
+    "subtitle": "Configure explicit bind mode, EasyTier adapter, single-writer host status, and Mobile L3 capabilities.",
+    "refresh": "Refresh",
+    "accessModeTitle": "Access Mode & Endpoint",
+    "modeLocalOnly": "Local Only",
+    "modeLanExplicit": "LAN Explicit",
+    "modeEasyTierOnly": "EasyTier Only",
+    "selectedAddress": "Listen IP Address",
+    "port": "Port",
+    "externalUrl": "External URL (Optional)",
+    "tlsMode": "TLS Mode",
+    "tlsNone": "None (HTTP)",
+    "tlsProxy": "Proxy TLS (HTTPS)",
+    "easytierTitle": "EasyTier Adapter",
+    "adapterExternal": "External Existing",
+    "adapterManaged": "App Managed",
+    "networkName": "Network Name",
+    "binaryPath": "EasyTier Binary Path",
+    "validate": "Validate Endpoint",
+    "save": "Save Config",
+    "validatedOk": "Validated listen endpoint: {endpoint}",
+    "savedOk": "Remote access configuration saved.",
+    "qrTitle": "Address-only QR Status",
+    "qrValid": "Valid",
+    "qrInvalidated": "Invalidated",
+    "qrAddressOnlyNote": "QR payload contains the address only and never embeds long-lived tokens or credentials.",
+    "residentHostTitle": "Resident Host (Single-Writer)",
+    "engineHere": "Here",
+    "engineElsewhere": "Elsewhere",
+    "lockState": "Lock state",
+    "writable": "Writable",
+    "readOnly": "Read-only",
+    "mobileCapabilitiesTitle": "Mobile L3 Capabilities",
+    "capCreateTask": "Create task",
+    "capApproveDispatch": "Approve dispatch",
+    "capStopRetryAccept": "Stop / retry / accept",
+    "capMergePublish": "Merge / publish",
+    "capTerminalWrite": "Terminal write",
+    "yes": "Yes",
+    "no": "No",
+    "revokeAuthTitle": "Revoke Remote Auth",
+    "revokeAuthDesc": "Rotate the remote access token immediately. Running host tasks are not aborted.",
+    "lastRevokedAt": "Last revoked at: {time}",
+    "revokeAuthButton": "Revoke Auth",
+    "authRevokedOk": "Remote auth token rotated."
   }
 }

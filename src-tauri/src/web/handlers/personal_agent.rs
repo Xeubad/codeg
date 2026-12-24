@@ -1030,6 +1030,10 @@ pub struct NoticeActParams {
     /// `updated_at` as the row read it.
     #[serde(default)]
     pub expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// A plan card's approval version as shown when the owner clicked
+    /// `confirm:<seq>` or `start`.
+    #[serde(default, alias = "expectSnapshot")]
+    pub expect_approval_version: Option<String>,
 }
 
 pub async fn personal_agent_notice_act(
@@ -1042,6 +1046,7 @@ pub async fn personal_agent_notice_act(
             params.action,
             params.text,
             params.expect_updated_at,
+            params.expect_approval_version,
         )
         .await?,
     ))

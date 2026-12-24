@@ -47,8 +47,9 @@ describe("settingsNavItemsFor", () => {
     }
   })
 
-  it("keeps every page on the desktop", () => {
+  it("keeps the desktop Web service without the frozen remote access entry", () => {
     const labels = settingsNavItemsFor("tauri").map((item) => item.labelKey)
+    expect(labels).not.toContain("remote_access")
     expect(labels).toContain("web_service")
     expect(labels).toContain("browser")
   })

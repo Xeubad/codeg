@@ -457,6 +457,28 @@ pub struct DispatchWorkSnapshot {
     /// (4.4), frozen with the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatcher: Option<String>,
+    /// Git base branch pinned when a plan step was approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Git HEAD SHA captured alongside `base_branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    /// Explicit per-dispatch override for board auto-merge (`Some(false)` keeps
+    /// project auto-merge from widening a single step's explicit approval).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_auto_merge: Option<bool>,
+    /// Project team id when dispatched via a project team member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<i32>,
+    /// Project team member id when dispatched via a project team member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<i32>,
+    /// Project team member role key snapshot (e.g. `aoi`, `rei`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_key: Option<String>,
+    /// Project team template version snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_version: Option<i32>,
 }
 
 impl DispatchWorkSnapshot {
@@ -670,7 +692,7 @@ pub struct UsageReading {
 pub struct CompactCheck {
     pub at: DateTime<Utc>,
     /// `below` | `compacted` | `disabled` | `usage_unknown` | `no_command` |
-    /// `paused` | `skipped_after_attempt`
+    /// `paused` | `cooldown` | `stale_frame` | `skipped_after_attempt`
     pub outcome: &'static str,
     pub percent: Option<f64>,
 }

@@ -1,0 +1,167 @@
+use sea_orm_migration::prelude::*;
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(AgentModelPolicy::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::Id)
+                            .integer()
+                            .not_null()
+                            .auto_increment()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::ScopeKind)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::ScopeId)
+                            .integer()
+                            .not_null()
+                            .default(0),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::RoleKey)
+                            .text()
+                            .not_null()
+                            .default(""),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::Purpose)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::Mode)
+                            .text()
+                            .not_null()
+                            .default("inherit"),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::ExecutorAgentType)
+                            .text()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::ChannelKind)
+                            .text()
+                            .not_null()
+                            .default("direct_provider"),
+                    )
+                    .col(ColumnDef::new(AgentModelPolicy::ProviderId).integer().null())
+                    .col(ColumnDef::new(AgentModelPolicy::FixedModel).text().null())
+                    .col(ColumnDef::new(AgentModelPolicy::MagpieGroup).text().null())
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::ReasoningEffort)
+                            .text()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::CapabilitiesJson)
+                            .text()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::FallbackPolicy)
+                            .text()
+                            .not_null()
+                            .default("none"),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::BudgetLimitUsd)
+                            .double()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::MaxTokensPerTask)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::CreatedAt)
+                            .timestamp_with_time_zone()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentModelPolicy::UpdatedAt)
+                            .timestamp_with_time_zone()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("idx_agent_model_policy_scope_role_purpose")
+                    .table(AgentModelPolicy::Table)
+                    .col(AgentModelPolicy::ScopeKind)
+                    .col(AgentModelPolicy::ScopeId)
+                    .col(AgentModelPolicy::RoleKey)
+                    .col(AgentModelPolicy::Purpose)
+                    .unique()
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("idx_agent_model_policy_scope_lookup")
+                    .table(AgentModelPolicy::Table)
+                    .col(AgentModelPolicy::ScopeKind)
+                    .col(AgentModelPolicy::ScopeId)
+                    .to_owned(),
+            )
+            .await?;
+
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(
+                Table::drop()
+                    .table(AgentModelPolicy::Table)
+                    .if_exists()
+                    .to_owned(),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(DeriveIden)]
+enum AgentModelPolicy {
+    Table,
+    Id,
+    ScopeKind,
+    ScopeId,
+    RoleKey,
+    Purpose,
+    Mode,
+    ExecutorAgentType,
+    ChannelKind,
+    ProviderId,
+    FixedModel,
+    MagpieGroup,
+    ReasoningEffort,
+    CapabilitiesJson,
+    FallbackPolicy,
+    BudgetLimitUsd,
+    MaxTokensPerTask,
+    CreatedAt,
+    UpdatedAt,
+}

@@ -514,7 +514,7 @@ impl PersonalAgentEngine {
         }
         match (d.mode, d.work_task_id, run) {
             (DispatchMode::Task, Some(task), Some(run)) => {
-                if let Some(board) = crate::work_task::engine() {
+                if let Some(board) = self.task_engine() {
                     board.teardown_canceled(task, run).await;
                 }
             }

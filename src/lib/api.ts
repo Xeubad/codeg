@@ -58,6 +58,35 @@ import type {
   PersonalAgentPresence,
   ProposalRule,
   ProposalRuleView,
+  RoleTemplate,
+  TemplateUpgradePreview,
+  ProjectTeamView,
+  ProjectTeamMemberView,
+  EnableProjectTeamRequest,
+  UpsertTeamMemberRequest,
+  ProjectHandoffView,
+  UpsertHandoffRequest,
+  HandoffPlanStepInput,
+  AcceptHandoffDraftResult,
+  StartSubsessionRequest,
+  FinishSubsessionRequest,
+  SubsessionView,
+  StepSubsessionSummary,
+  ModelPolicyOverview,
+  PolicyRowView,
+  UpsertModelPolicyRequest,
+  DeleteModelPolicyRequest,
+  ResolvePolicyRequest,
+  EffectiveModelPolicy,
+  ConfirmCandidateRequest,
+  CreateCandidateRequest,
+  CreateCandidateResult,
+  EditExperienceRequest,
+  ExperienceRecallRequest,
+  ExperienceRecallResult,
+  ExperienceView,
+  ListExperienceRequest,
+  TaskRecalledExperienceView,
   PersonalAgentHistoryResults,
   PersonalAgentHistoryScope,
   PersonalAgentGrades,
@@ -278,6 +307,16 @@ import type {
   TokenUsageReport,
   TokenUsageSyncResult,
   TokenUsageSyncStatus,
+  KnowledgeExportRequest,
+  KnowledgeExportResult,
+  KnowledgePreviewRequest,
+  KnowledgeImportPreview,
+  KnowledgeImportRequest,
+  KnowledgeImportResult,
+  WorkbenchTerminalTarget,
+  WorkbenchTerminalSession,
+  ProjectWorkbenchView,
+  WorkbenchHomeView,
 } from "./types"
 
 export async function listConversations(params?: {
@@ -3203,7 +3242,10 @@ export async function personalAgentNoticeAct(
   /** `hand_over` from a matter's row: the matter's `updated_at` as the
    *  button read it — refused (`matterErrors.changed`), nothing handed
    *  over, when it was written since. */
-  expectUpdatedAt: string | null = null
+  expectUpdatedAt: string | null = null,
+  /** `confirm:<step>` or `start` on a plan card: the approval version shown on
+   *  the card when clicked. */
+  expectApprovalVersion: string | null = null
 ): Promise<TimelineRow> {
   return getTransport().call("personal_agent_notice_act", {
     noticeId,
@@ -3211,6 +3253,7 @@ export async function personalAgentNoticeAct(
     botId: bot ?? null,
     text: text ?? null,
     expectUpdatedAt,
+    expectApprovalVersion,
   })
 }
 
@@ -6552,17 +6595,28 @@ export async function terminalSpawn(
 
 export async function terminalWrite(
   terminalId: string,
-  data: string
+  data: string,
+  expectGeneration?: string
 ): Promise<void> {
-  return getTransport().call("terminal_write", { terminalId, data })
+  return getTransport().call("terminal_write", {
+    terminalId,
+    data,
+    ...(expectGeneration && { expectGeneration }),
+  })
 }
 
 export async function terminalResize(
   terminalId: string,
   cols: number,
-  rows: number
+  rows: number,
+  expectGeneration?: string
 ): Promise<void> {
-  return getTransport().call("terminal_resize", { terminalId, cols, rows })
+  return getTransport().call("terminal_resize", {
+    terminalId,
+    cols,
+    rows,
+    ...(expectGeneration && { expectGeneration }),
+  })
 }
 
 /**
@@ -8024,4 +8078,292 @@ export async function forgeAutoScanNow(
   folderId: number
 ): Promise<ForgeAutoScanReport> {
   return getTransport().call("forge_auto_scan_now", { folderId })
+}
+
+// ─── Project Team, Handoff (Scheme B) & Sub-Sessions ───────────────────────
+
+export async function projectTeamTemplates(): Promise<RoleTemplate[]> {
+  return getTransport().call("project_team_templates", {})
+}
+
+export async function projectTeamGet(
+  folderId: number
+): Promise<ProjectTeamView | null> {
+  return getTransport().call("project_team_get", { folderId })
+}
+
+export async function projectTeamList(): Promise<ProjectTeamView[]> {
+  return getTransport().call("project_team_list", {})
+}
+
+export async function projectTeamEnable(
+  req: EnableProjectTeamRequest
+): Promise<ProjectTeamView> {
+  return getTransport().call("project_team_enable", { req })
+}
+
+export async function projectTeamSwapLead(
+  folderId: number,
+  newLeadBotId: number
+): Promise<ProjectTeamView> {
+  return getTransport().call("project_team_swap_lead", {
+    folderId,
+    newLeadBotId,
+  })
+}
+
+export async function projectTeamMemberUpsert(
+  req: UpsertTeamMemberRequest
+): Promise<ProjectTeamMemberView> {
+  return getTransport().call("project_team_member_upsert", { req })
+}
+
+export async function projectTeamMemberSetEnabled(
+  folderId: number,
+  memberId: number,
+  enabled: boolean
+): Promise<ProjectTeamMemberView> {
+  return getTransport().call("project_team_member_set_enabled", {
+    folderId,
+    memberId,
+    enabled,
+  })
+}
+
+export async function projectTeamMemberDelete(
+  folderId: number,
+  memberId: number
+): Promise<boolean> {
+  return getTransport().call("project_team_member_delete", {
+    folderId,
+    memberId,
+  })
+}
+
+export async function projectTeamPreviewUpgrade(
+  folderId: number
+): Promise<TemplateUpgradePreview> {
+  return getTransport().call("project_team_preview_upgrade", { folderId })
+}
+
+export async function projectTeamConfirmPathChange(
+  folderId: number
+): Promise<ProjectTeamView> {
+  return getTransport().call("project_team_confirm_path_change", { folderId })
+}
+
+export async function projectHandoffUpsert(
+  req: UpsertHandoffRequest
+): Promise<ProjectHandoffView> {
+  return getTransport().call("project_handoff_upsert", { req })
+}
+
+export async function projectHandoffList(
+  folderId?: number | null
+): Promise<ProjectHandoffView[]> {
+  return getTransport().call("project_handoff_list", {
+    folderId: folderId ?? null,
+  })
+}
+
+export async function projectHandoffAcceptDraft(
+  handoffId: number,
+  steps: HandoffPlanStepInput[]
+): Promise<AcceptHandoffDraftResult> {
+  return getTransport().call("project_handoff_accept_draft", {
+    handoffId,
+    steps,
+  })
+}
+
+export async function planStepSubsessionStart(
+  req: StartSubsessionRequest
+): Promise<SubsessionView> {
+  return getTransport().call("plan_step_subsession_start", { req })
+}
+
+export async function planStepSubsessionFinish(
+  req: FinishSubsessionRequest
+): Promise<SubsessionView> {
+  return getTransport().call("plan_step_subsession_finish", { req })
+}
+
+export async function planStepSubsessionList(
+  planId: number,
+  stepId: number
+): Promise<StepSubsessionSummary> {
+  return getTransport().call("plan_step_subsession_list", { planId, stepId })
+}
+
+// ─── Agent & Model Unified Management Center (Scheme C) ────────────────────
+
+export async function modelPolicyOverview(
+  folderId?: number | null
+): Promise<ModelPolicyOverview> {
+  return getTransport().call("model_policy_overview", {
+    folderId: folderId ?? null,
+  })
+}
+
+export async function modelPolicyUpsert(
+  req: UpsertModelPolicyRequest
+): Promise<PolicyRowView> {
+  return getTransport().call("model_policy_upsert", { req })
+}
+
+export async function modelPolicyDelete(
+  req: DeleteModelPolicyRequest
+): Promise<boolean> {
+  return getTransport().call("model_policy_delete", { req })
+}
+
+export async function modelPolicyResolveEffective(
+  req: ResolvePolicyRequest
+): Promise<EffectiveModelPolicy> {
+  return getTransport().call("model_policy_resolve_effective", { req })
+}
+
+// ─── Dev Workbench Deterministic Summary ───────────────────────────────────
+
+export function devWorkbenchTerminalGet(
+  target: WorkbenchTerminalTarget
+): Promise<WorkbenchTerminalSession | null> {
+  return getTransport().call("dev_workbench_terminal_get", { target })
+}
+export function devWorkbenchTerminalCreate(
+  target: WorkbenchTerminalTarget
+): Promise<WorkbenchTerminalSession> {
+  return getTransport().call("dev_workbench_terminal_create", { target })
+}
+export function devWorkbenchTerminalStop(
+  target: WorkbenchTerminalTarget,
+  terminalId: string,
+  expectGeneration: string
+): Promise<void> {
+  return getTransport().call("dev_workbench_terminal_stop", {
+    target,
+    terminalId,
+    expectGeneration,
+  })
+}
+export function devWorkbenchOpenGhostty(
+  target: WorkbenchTerminalTarget
+): Promise<void> {
+  return getTransport().call("dev_workbench_open_ghostty", { target })
+}
+
+export async function devWorkbenchHome(): Promise<WorkbenchHomeView> {
+  return getTransport().call("dev_workbench_home", {})
+}
+
+export async function devWorkbenchProject(
+  folderId: number
+): Promise<ProjectWorkbenchView> {
+  return getTransport().call("dev_workbench_project", { folderId })
+}
+
+// ─── 4-Layer Agent Memory & Member Experience Lifecycle ────────────────────
+
+export async function experienceList(
+  req?: ListExperienceRequest | null
+): Promise<ExperienceView[]> {
+  return getTransport().call("experience_list", { req: req ?? null })
+}
+
+export async function experienceCreateCandidate(
+  req: CreateCandidateRequest
+): Promise<CreateCandidateResult> {
+  return getTransport().call("experience_create_candidate", { req })
+}
+
+export async function experienceConfirm(
+  id: number,
+  req?: ConfirmCandidateRequest | null
+): Promise<ExperienceView> {
+  return getTransport().call("experience_confirm", { id, req: req ?? null })
+}
+
+export async function experienceReject(id: number): Promise<ExperienceView> {
+  return getTransport().call("experience_reject", { id })
+}
+
+export async function experienceEdit(
+  experienceUid: string,
+  req: EditExperienceRequest
+): Promise<ExperienceView> {
+  return getTransport().call("experience_edit", { experienceUid, req })
+}
+
+export async function experienceRevoke(
+  experienceUid: string
+): Promise<ExperienceView> {
+  return getTransport().call("experience_revoke", { experienceUid })
+}
+
+export async function experienceDelete(
+  experienceUid: string
+): Promise<ExperienceView> {
+  return getTransport().call("experience_delete", { experienceUid })
+}
+
+export async function experienceRecallPreview(
+  req: ExperienceRecallRequest
+): Promise<ExperienceRecallResult> {
+  return getTransport().call("experience_recall_preview", { req })
+}
+
+export async function experienceTaskUsed(
+  dispatchId: number
+): Promise<TaskRecalledExperienceView[]> {
+  return getTransport().call("experience_task_used", { dispatchId })
+}
+
+// ─── Encrypted Personal Knowledge Backup & Migration ─────────────────────────
+
+export async function knowledgeBackupExport(
+  req: KnowledgeExportRequest
+): Promise<KnowledgeExportResult> {
+  return getTransport().call("knowledge_backup_export", { req })
+}
+
+export async function knowledgeBackupPreview(
+  req: KnowledgePreviewRequest
+): Promise<KnowledgeImportPreview> {
+  return getTransport().call("knowledge_backup_preview", { req })
+}
+
+export async function knowledgeBackupImport(
+  req: KnowledgeImportRequest
+): Promise<KnowledgeImportResult> {
+  return getTransport().call("knowledge_backup_import", { req })
+}
+
+// ─── Remote Access, EasyTier Adapter & Mobile L3 ──────────────────────────────
+
+export async function remoteAccessStatus(): Promise<
+  import("@/lib/types").RemoteAccessStatusView
+> {
+  return getTransport().call("remote_access_status")
+}
+
+export async function remoteAccessValidate(
+  config: import("@/lib/types").RemoteAccessConfig
+): Promise<import("@/lib/types").ValidatedEndpoint> {
+  return getTransport().call("remote_access_validate", { config })
+}
+
+export async function remoteAccessSaveConfig(
+  config: import("@/lib/types").RemoteAccessConfig
+): Promise<import("@/lib/types").RemoteAccessConfig> {
+  return getTransport().call("remote_access_save_config", { config })
+}
+
+export async function remoteAccessRevokeAuth(): Promise<string> {
+  return getTransport().call("remote_access_revoke_auth")
+}
+
+export async function remoteAccessMobileCapabilities(): Promise<
+  import("@/lib/types").MobileCapabilitiesView
+> {
+  return getTransport().call("remote_access_mobile_capabilities")
 }

@@ -13,6 +13,7 @@ import {
   Crosshair,
   Eye,
   FolderSync,
+  LayoutGrid,
   ListChevronsDownUp,
   ListChevronsUpDown,
   LayoutTemplate,
@@ -628,6 +629,15 @@ export function Sidebar() {
               </kbd>
             ) : null
           }
+        />
+        <SidebarNavButton
+          icon={LayoutGrid}
+          label={t("devWorkbench")}
+          active={routeId === "devWorkbench"}
+          onClick={() => {
+            if (isMobile) toggle()
+            setRoute("devWorkbench")
+          }}
         />
         {/* Search is deliberately NOT a row here: it moved to the fixed top-left
             window chrome (`LeftEdgeChrome`, plus the mobile `FolderTitleBar`),
