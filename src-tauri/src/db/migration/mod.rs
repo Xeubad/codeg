@@ -68,6 +68,10 @@ mod m20261130_000001_model_provider_protocols;
 mod m20261201_000001_personal_agent_handoff;
 mod m20261206_000001_personal_agent_turn_step;
 mod m20261211_000001_plan_step_work_snapshot;
+mod m20261219_000001_plan_step_git_baseline;
+mod m20261219_000002_project_team_and_handoff;
+mod m20261219_000003_agent_model_policy;
+mod m20261219_000004_agent_experience_memory;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -142,6 +146,10 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000001_personal_agent_handoff::Migration),
             Box::new(m20261206_000001_personal_agent_turn_step::Migration),
             Box::new(m20261211_000001_plan_step_work_snapshot::Migration),
+            Box::new(m20261219_000001_plan_step_git_baseline::Migration),
+            Box::new(m20261219_000002_project_team_and_handoff::Migration),
+            Box::new(m20261219_000003_agent_model_policy::Migration),
+            Box::new(m20261219_000004_agent_experience_memory::Migration),
         ]
     }
 }

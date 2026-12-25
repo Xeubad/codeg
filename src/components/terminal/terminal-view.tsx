@@ -11,7 +11,11 @@ import {
   terminalKill,
 } from "@/lib/api"
 import { createWriteQueue, type WriteQueue } from "@/lib/terminal/write-queue"
-import { getTerminalTheme } from "@/lib/terminal/theme"
+import {
+  getTerminalTheme,
+  WORKBENCH_FONT,
+  WORKBENCH_THEME,
+} from "@/lib/terminal/theme"
 import {
   copyTerminalSelection,
   isTerminalCopyShortcut,
@@ -78,6 +82,8 @@ function disableTerminalLigatures(ref: { current: DisposableAddon | null }) {
 }
 
 interface TerminalViewProps {
+  expectedGeneration?: string
+  workbenchPreset?: boolean
   terminalId: string
   workingDir: string
   shell?: string
@@ -116,6 +122,8 @@ interface TerminalViewProps {
 }
 
 export function TerminalView({
+  expectedGeneration,
+  workbenchPreset = false,
   terminalId,
   workingDir,
   shell,
@@ -160,8 +168,13 @@ export function TerminalView({
   const { zoomLevel: appZoomLevel } = useZoomLevel()
   // 100 = 「不缩放」。画布卡片走这条：它已经在自己那套缩放里了。
   const zoomLevel = ignoreAppZoom ? 100 : appZoomLevel
-  const { terminalFontStack, terminalFontSize, terminalLigatures } =
-    useTerminalFont()
+  const {
+    terminalFontStack: preferredFont,
+    terminalFontSize: preferredSize,
+    terminalLigatures,
+  } = useTerminalFont()
+  const terminalFontStack = workbenchPreset ? WORKBENCH_FONT : preferredFont
+  const terminalFontSize = workbenchPreset ? 13 : preferredSize
   const zoomLevelRef = useRef(zoomLevel)
   const terminalFontRef = useRef(terminalFontStack)
   const terminalSizeRef = useRef(terminalFontSize)
@@ -309,7 +322,13 @@ export function TerminalView({
           zoomLevelRef.current
         ),
         fontFamily: terminalFontRef.current,
-        theme: getTerminalTheme(containerRef.current),
+        theme: workbenchPreset
+          ? WORKBENCH_THEME
+          : getTerminalTheme(containerRef.current),
+        ...(workbenchPreset && {
+          lineHeight: 1.25,
+          cursorStyle: "block" as const,
+        }),
         // 允许透明背景：背景图开启时 getTerminalTheme 返回 alpha 0 的背景色，透出下方磨砂
         // 面板。当前 DOM 渲染器本就按 CSS 应用背景色（透明即生效，不消费此项）；显式设置是
         // 为将来若改用 canvas/webgl 渲染器时仍保持透明，不致回退成不透明黑块。
@@ -341,7 +360,11 @@ export function TerminalView({
       // send is dropped, not retried — re-sending an ambiguous write could
       // duplicate already-delivered bytes, worse than a drop in a shell. See
       // lib/terminal/write-queue.ts.
-      let writeQueue = createWriteQueue((d) => terminalWrite(terminalId, d))
+      let writeQueue = createWriteQueue((d) =>
+        expectedGeneration
+          ? terminalWrite(terminalId, d, expectedGeneration)
+          : terminalWrite(terminalId, d)
+      )
       // 暴露给键栏按键——必须走这条队列，否则与软键盘输入抢着发会乱序。
       writeQueueRef.current = writeQueue
 
@@ -394,7 +417,8 @@ export function TerminalView({
       // switching — both change what getTerminalTheme returns (dark/light palette,
       // and transparent-vs-opaque background), so re-push the theme on either.
       const themeObserver = new MutationObserver(() => {
-        term.options.theme = getTerminalTheme(containerRef.current)
+        if (!workbenchPreset)
+          term.options.theme = getTerminalTheme(containerRef.current)
       })
       themeObserver.observe(document.documentElement, {
         attributes: true,
@@ -426,7 +450,10 @@ export function TerminalView({
           lastResizeRef.current = { cols, rows }
           if (resizeTimer) clearTimeout(resizeTimer)
           resizeTimer = setTimeout(() => {
-            terminalResize(terminalId, cols, rows).catch(() => {})
+            const resizing = expectedGeneration
+              ? terminalResize(terminalId, cols, rows, expectedGeneration)
+              : terminalResize(terminalId, cols, rows)
+            void resizing.catch(() => {})
           }, 50)
         }
       )
@@ -439,7 +466,7 @@ export function TerminalView({
       // snapshot names the current generation there is no telling which one
       // is this process's, and a stale one arriving after it must not hide it.
       let exitsWhileBuffering: TerminalEvent[] = []
-      let currentGeneration: string | null = null
+      let currentGeneration: string | null = expectedGeneration ?? null
       let exitShown = false
       const stopListening: (() => void)[] = []
       let reconnectGeneration = 0
@@ -574,9 +601,19 @@ export function TerminalView({
 
       /** 把快照写进这个全新的 xterm，并放行不在快照里的那段缓冲输出。 */
       const applySnapshot = (snapshot: TerminalSnapshot) => {
+        if (expectedGeneration && snapshot.generation !== expectedGeneration) {
+          replayBuffer = null
+          showUnavailable(true)
+          setLoading(false)
+          return
+        }
         if (snapshot.alive && exitShown) {
           writeQueue.dispose()
-          writeQueue = createWriteQueue((d) => terminalWrite(terminalId, d))
+          writeQueue = createWriteQueue((d) =>
+            expectedGeneration
+              ? terminalWrite(terminalId, d, expectedGeneration)
+              : terminalWrite(terminalId, d)
+          )
           writeQueueRef.current = writeQueue
           onProcessRestoredRef.current?.(terminalId)
           exitShown = false
@@ -784,6 +821,14 @@ export function TerminalView({
         if (!cancelled) fitIfReady()
       })
 
+      if (
+        workbenchPreset &&
+        isActiveRef.current &&
+        isVisibleRef.current &&
+        !exitShown
+      )
+        term.focus()
+
       // Debounced fit on container resize while active
       const resizeObserver = new ResizeObserver(() => {
         if (fitTimer) clearTimeout(fitTimer)
@@ -805,7 +850,15 @@ export function TerminalView({
       // menu must not outlive it and open the old terminal's link.
       setLinkClick(null)
     }
-  }, [terminalId, workingDir, shell, initialCommand, attach])
+  }, [
+    terminalId,
+    workingDir,
+    shell,
+    initialCommand,
+    attach,
+    expectedGeneration,
+    workbenchPreset,
+  ])
 
   // Refit and focus when becoming active or panel becomes visible
   useEffect(() => {

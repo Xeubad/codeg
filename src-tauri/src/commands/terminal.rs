@@ -109,9 +109,10 @@ pub async fn terminal_spawn(
 pub fn terminal_write(
     terminal_id: String,
     data: String,
+    expect_generation: Option<String>,
     manager: State<'_, TerminalManager>,
 ) -> Result<(), TerminalError> {
-    manager.write(&terminal_id, data.as_bytes())
+    manager.write_generation(&terminal_id, data.as_bytes(), expect_generation.as_deref())
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -120,9 +121,10 @@ pub fn terminal_resize(
     terminal_id: String,
     cols: u16,
     rows: u16,
+    expect_generation: Option<String>,
     manager: State<'_, TerminalManager>,
 ) -> Result<(), TerminalError> {
-    manager.resize(&terminal_id, cols, rows)
+    manager.resize_generation(&terminal_id, cols, rows, expect_generation.as_deref())
 }
 
 /// Recent output of a terminal that is already running, so a viewer mounting

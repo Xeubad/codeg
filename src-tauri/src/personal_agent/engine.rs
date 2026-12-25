@@ -586,7 +586,7 @@ pub struct PersonalAgentEngine {
     pub(super) watch_busy: AtomicBool,
     /// Serializes carrying out the plans (7.6): one look at a plan at a
     /// time, so a step is started once and its news told once.
-    pub(super) plan_lock: Mutex<()>,
+    pub(super) plan_lock: Arc<Mutex<()>>,
     /// Serializes bringing the installed process skills in line with the
     /// settings: read, decided and written in one hold, so an older read of
     /// a skill turned on never installs it after the owner turned it off.
@@ -619,6 +619,10 @@ pub struct PersonalAgentEngine {
     /// looking at it (the tests of the folder check itself turn it off).
     #[cfg(test)]
     pub(crate) folders_trusted_for_test: AtomicBool,
+    /// Tests: an isolated work-task engine for this instance (never touching
+    /// the process-global `work_task::ENGINE` cell).
+    #[cfg(test)]
+    pub(crate) task_engine_for_test: std::sync::Mutex<Option<Arc<crate::work_task::TaskEngine>>>,
     /// This engine, for what a `&self` path hands to a task of its own (a
     /// merge's later look, a dispatch it starts).
     me: std::sync::Weak<PersonalAgentEngine>,
@@ -658,7 +662,7 @@ impl PersonalAgentEngine {
             task_sync_lock: Mutex::new(()),
             task_sync_pending: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             watch_busy: AtomicBool::new(false),
-            plan_lock: Mutex::new(()),
+            plan_lock: Arc::new(Mutex::new(())),
             skill_sync_lock: Mutex::new(()),
             skill_approve_lock: Mutex::new(()),
             retired: AtomicBool::new(false),
@@ -674,7 +678,25 @@ impl PersonalAgentEngine {
             quotes_trusted_for_test: AtomicBool::new(true),
             #[cfg(test)]
             folders_trusted_for_test: AtomicBool::new(true),
+            #[cfg(test)]
+            task_engine_for_test: std::sync::Mutex::new(None),
         })
+    }
+
+    /// The work-task engine this assistant talks to: its isolated test engine
+    /// when one was installed by a test, else the process global.
+    pub(super) fn task_engine(&self) -> Option<Arc<crate::work_task::TaskEngine>> {
+        #[cfg(test)]
+        if let Some(engine) = self.task_engine_for_test.lock().unwrap().clone() {
+            return Some(engine);
+        }
+        crate::work_task::engine()
+    }
+
+    /// Install an isolated work-task engine for this test instance.
+    #[cfg(test)]
+    pub(crate) fn set_task_engine_for_test(&self, engine: Arc<crate::work_task::TaskEngine>) {
+        *self.task_engine_for_test.lock().unwrap() = Some(engine);
     }
 
     /// An engine for tests: not published as the process global, already past
@@ -2598,8 +2620,11 @@ impl PersonalAgentEngine {
                 .await;
             let cooldown = seg_state
                 .auto_compact_cooldown_until
-                .map(|until| until > Utc::now())
+                .map(|until| until > super::clock::now())
                 .unwrap_or(false);
+            let current_sample = reading.and_then(usage_sample_of);
+            let stale =
+                compaction::is_stale_for_auto(seg_state.streaks.last_auto_sample, current_sample);
             if let Some(r) = reading {
                 tracing::debug!(
                     segment = session.segment.id,
@@ -2610,6 +2635,7 @@ impl PersonalAgentEngine {
                     threshold = settings.auto_compact_percent,
                     paused = session.segment.auto_compact_paused,
                     cooldown,
+                    stale,
                     "personal agent compaction check"
                 );
             }
@@ -2619,6 +2645,7 @@ impl PersonalAgentEngine {
                 session.segment.auto_compact_paused,
                 skip_once,
                 cooldown,
+                stale,
                 reading.map(|r| r.percent),
             );
             // Notes were just taken for this compaction (7.7): not again.
@@ -3346,9 +3373,13 @@ impl PersonalAgentEngine {
             // One automatic attempt that never left still counts: the next
             // one waits out the cooldown, and the owner's message goes now.
             if initiator == CompactInitiator::Auto && !forced {
-                let until = Utc::now() + compaction::AUTO_COMPACT_COOLDOWN;
+                let until = super::clock::now() + compaction::AUTO_COMPACT_COOLDOWN;
+                let sample = before.and_then(usage_sample_of);
                 self.update_segment_state(session.segment.id, |s| {
                     s.auto_compact_cooldown_until = Some(until);
+                    if sample.is_some() {
+                        s.streaks.last_auto_sample = sample;
+                    }
                 })
                 .await;
             }
@@ -4807,12 +4838,7 @@ impl PersonalAgentEngine {
             let mut skip = None;
             // Compared by the frame's own seq and window, never by its
             // numbers: a newer frame may carry the same used/size.
-            let sample = reading.and_then(|r| match (r.epoch, r.seq, r.size) {
-                (Some(epoch), Some(seq), Some(size)) => {
-                    Some(compaction::UsageSample { epoch, seq, size })
-                }
-                _ => None,
-            });
+            let sample = reading.and_then(usage_sample_of);
             self.update_segment_state(seg.id, |state| {
                 match state.streaks.after_turn(
                     settings.auto_compact_percent,
@@ -4969,15 +4995,10 @@ impl PersonalAgentEngine {
         // The sample the compaction settled on: the reading at its end, else
         // the one it started from. The next turn judges only a later frame of
         // the same session — same epoch, greater seq, unchanged window.
-        let settled = after.or(run.before).and_then(|r| match (r.epoch, r.seq, r.size) {
-            (Some(epoch), Some(seq), Some(size)) => {
-                Some(compaction::UsageSample { epoch, seq, size })
-            }
-            _ => None,
-        });
+        let settled = after.or(run.before).and_then(usage_sample_of);
         // An automatic attempt just settled — however it ended: the next one
         // waits out the cooldown. Forced ones are overflows, not attempts.
-        let cooldown_until = Utc::now() + compaction::AUTO_COMPACT_COOLDOWN;
+        let cooldown_until = super::clock::now() + compaction::AUTO_COMPACT_COOLDOWN;
         self.update_segment_state(turn.segment_id, |s| {
             if ok {
                 s.needs_state_card = true;
@@ -6646,6 +6667,15 @@ pub(super) fn enum_str<T: Serialize>(v: &T) -> String {
 
 pub(super) fn settings_of(row: &agent_entity::Model) -> PersonalAgentSettings {
     serde_json::from_str(&row.settings).unwrap_or_default()
+}
+
+/// Extract the stream-scoped sample `(epoch, seq, size)` shared by
+/// `pump_once`, `finish_compaction`, and `after_turn_bookkeeping`.
+fn usage_sample_of(r: UsageReading) -> Option<compaction::UsageSample> {
+    match (r.epoch, r.seq, r.size) {
+        (Some(epoch), Some(seq), Some(size)) => Some(compaction::UsageSample { epoch, seq, size }),
+        _ => None,
+    }
 }
 
 /// Where an assistant's settings keep the process skills the owner turned

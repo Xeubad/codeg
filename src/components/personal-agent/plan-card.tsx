@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useBotId } from "@/contexts/personal-agent-context"
 import { personalAgentNoticeAct, type NoticeAction } from "@/lib/api"
+import { getAgentLabel } from "@/lib/custom-agents"
 import type {
   AgentType,
   BotAvatar as AvatarValue,
@@ -188,12 +189,35 @@ export function PlanCard({ item }: { item: NoticeItem }) {
   if (!ignored && unfoldedIgnored) setUnfoldedIgnored(false)
   if (!plan) return null
   const noticeId = Number(row.ref_id)
+  const approvalVersionForAction = (action: NoticeAction): string | null => {
+    if (action === "start") {
+      return plan.approval_version?.trim() || null
+    }
+    if (action.startsWith("confirm:")) {
+      const seq = Number(action.slice("confirm:".length))
+      const target = plan.steps.find((s) => s.seq === seq)
+      return target?.approval_version?.trim() || null
+    }
+    return null
+  }
   const act = async (action: NoticeAction) => {
     if (!Number.isFinite(noticeId) || busy) return
     setBusy(action)
     setFailed(null)
     try {
-      await personalAgentNoticeAct(noticeId, action, botId)
+      const expectApprovalVersion = approvalVersionForAction(action)
+      if (expectApprovalVersion) {
+        await personalAgentNoticeAct(
+          noticeId,
+          action,
+          botId,
+          undefined,
+          null,
+          expectApprovalVersion
+        )
+      } else {
+        await personalAgentNoticeAct(noticeId, action, botId)
+      }
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e))
     } finally {
@@ -368,6 +392,21 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                 s.state === "running" && s.ladder
                   ? tl(s.ladder as "working")
                   : t(`step.${word}` as "step.pending")
+              const projectLabel = s.project_name?.trim() || t("unknown")
+              const agentLabel = s.agent_type
+                ? getAgentLabel(s.agent_type) || s.agent_type
+                : t("unknown")
+              const modelLabel = s.work_model?.trim() || t("unknown")
+              const baseBranch = s.base_branch?.trim() || null
+              const shortBaseSha = s.base_sha?.trim()
+                ? s.base_sha.trim().slice(0, 7)
+                : null
+              const changeSummary = s.work_change_summary?.trim() || null
+              const showConfirm =
+                !readOnly && word === "confirm" && live && !buttonsHidden
+              const hasReconfirmNotice =
+                word === "confirm" &&
+                (Boolean(s.error) || Boolean(changeSummary))
               return (
                 <li
                   key={s.seq}
@@ -418,11 +457,47 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                     </span>
                   </div>
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 ps-5 text-xs text-muted-foreground">
-                    {s.target_kind === "self" && s.mode ? (
-                      <span>
-                        {tm(s.mode)}
-                        {s.project_name ? ` · ${s.project_name}` : ""}
-                      </span>
+                    {s.mode ? (
+                      <>
+                        <span data-pa-plan-step-mode={s.mode}>
+                          {s.mode === "task" || s.mode === "session"
+                            ? `${tm(s.mode)} · ${projectLabel}`
+                            : tm(s.mode)}
+                        </span>
+                        <span data-pa-plan-step-where>
+                          {t(`where.${s.mode}` as "where.task")}
+                        </span>
+                        {s.mode === "task" ? (
+                          <span data-pa-plan-step-deliverable>
+                            {s.deliverable === "change"
+                              ? t("deliverable.change")
+                              : s.deliverable === "report"
+                                ? t("deliverable.report")
+                                : t("deliverable.unknown")}
+                          </span>
+                        ) : null}
+                        {baseBranch ? (
+                          <span
+                            className="font-mono"
+                            data-pa-plan-step-baseline
+                          >
+                            {shortBaseSha
+                              ? t("baseBranchSha", {
+                                  branch: baseBranch,
+                                  sha: shortBaseSha,
+                                })
+                              : t("baseBranch", { branch: baseBranch })}
+                          </span>
+                        ) : null}
+                        <span data-pa-plan-step-agent>
+                          {t("workAgent", { agent: agentLabel })}
+                        </span>
+                        <span data-pa-plan-step-model>
+                          {t("workModel", { model: modelLabel })}
+                        </span>
+                      </>
+                    ) : s.target_kind === "bot" ? (
+                      <span data-pa-plan-step-inquiry>{t("inquiry")}</span>
                     ) : null}
                     {s.depends_on.length > 0 ? (
                       <span>
@@ -438,7 +513,7 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                         {t("act.open")}
                       </button>
                     ) : null}
-                    {!readOnly && word === "confirm" && live && !buttonsHidden
+                    {showConfirm && !hasReconfirmNotice
                       ? button(
                           `confirm:${s.seq}` as NoticeAction,
                           t("act.confirm"),
@@ -458,14 +533,54 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                         )
                       : null}
                   </div>
+                  {s.base_dirty === true ? (
+                    <p
+                      className="flex items-start gap-1.5 ps-5 text-xs text-amber-700 dark:text-amber-400"
+                      data-pa-plan-step-dirty
+                    >
+                      <CircleAlert
+                        className="mt-0.5 size-3.5 shrink-0"
+                        aria-hidden
+                      />
+                      <span>{t("baseDirtyWarning")}</span>
+                    </p>
+                  ) : null}
                   {s.state === "done" && s.result ? (
                     <p className="ms-5 line-clamp-3 border-s-2 border-border ps-2.5 text-xs leading-5 break-words whitespace-pre-wrap text-foreground/80">
                       {s.result}
                     </p>
                   ) : null}
-                  {(s.state === "failed" ||
-                    s.state === "canceled" ||
-                    word === "confirm") &&
+                  {hasReconfirmNotice ? (
+                    <div
+                      className="flex flex-col gap-1 ps-5 text-xs"
+                      data-pa-plan-step-reconfirm
+                    >
+                      {s.error ? (
+                        <p className="break-words text-red-700 dark:text-red-400">
+                          {s.error}
+                        </p>
+                      ) : null}
+                      {changeSummary ? (
+                        <p
+                          className="break-words text-orange-700 dark:text-orange-400"
+                          data-pa-plan-step-change-summary
+                        >
+                          {t("configChanged", { summary: changeSummary })}
+                        </p>
+                      ) : null}
+                      {showConfirm ? (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {button(
+                            `confirm:${s.seq}` as NoticeAction,
+                            t("act.confirm"),
+                            "secondary",
+                            true
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {(s.state === "failed" || s.state === "canceled") &&
                   s.error ? (
                     <p className="ps-5 text-xs break-words text-red-700 dark:text-red-400">
                       {s.error}

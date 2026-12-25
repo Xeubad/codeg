@@ -2248,6 +2248,14 @@ export interface DispatchWorkSnapshot {
   agent_options: AgentDelegationDefaults
   label_snapshot: AssistantLabelSnapshot | null
   instructions: string
+  /** Project team id when dispatched via a project team member. */
+  team_id?: number
+  /** Project team member id when dispatched via a project team member. */
+  member_id?: number
+  /** Project team member role key snapshot. */
+  role_key?: string
+  /** Project team template version snapshot. */
+  template_version?: number
 }
 
 /** An assistant as a line or a card names it. */
@@ -2991,6 +2999,8 @@ export interface CompactCheck {
     | "usage_unknown"
     | "no_command"
     | "paused"
+    | "cooldown"
+    | "stale_frame"
     | "skipped_after_attempt"
   percent: number | null
 }
@@ -4310,10 +4320,17 @@ export interface PlanStepView {
   target_id: number
   target_name: string
   agent_type?: AgentType
+  work_model?: string | null
+  work_change_summary?: string | null
+  work_snapshot_hash?: string | null
+  approval_version?: string | null
   face?: unknown
   mode: DispatchMode | null
   project_id: number | null
   project_name: string | null
+  base_branch?: string | null
+  base_sha?: string | null
+  base_dirty?: boolean
   deliverable: "change" | "report" | null
   prompt: string
   done_when: string | null
@@ -4360,6 +4377,7 @@ export interface PlanView {
   goal: string | null
   state: PlanState
   stuck_reason: string | null
+  approval_version?: string | null
   steps: PlanStepView[]
   changes: PlanChangeView[]
   done: number
@@ -9337,4 +9355,1021 @@ export interface DeepSeekProviderRoutes {
   /** Why the stored routes are ones the agent refuses. Editable, but sessions
    *  keep the routes they had until the rows are fixed. */
   invalid: string | null
+}
+
+// ─── Project Team, Handoff (Scheme B) & Sub-Sessions ───────────────────────
+
+export interface RoleTemplate {
+  role_key: string
+  display_name: string
+  role_title: string
+  duties: string
+  non_goals: string
+  work_instructions: string
+  template_version: number
+  sort_order: number
+}
+
+export type TemplateUpgradeAction =
+  | "update"
+  | "skip_custom_edited"
+  | "add_missing"
+  | "up_to_date"
+
+export interface TemplateFieldDiff {
+  field: string
+  current: string
+  incoming: string
+}
+
+export interface TemplateUpgradeEntry {
+  role_key: string
+  display_name: string
+  member_id: number | null
+  action: TemplateUpgradeAction
+  current_version: number | null
+  target_version: number
+  diffs: TemplateFieldDiff[]
+}
+
+export interface TemplateUpgradePreview {
+  team_id: number
+  folder_id: number
+  current_template_version: number
+  target_template_version: number
+  has_updates: boolean
+  entries: TemplateUpgradeEntry[]
+}
+
+export interface ProjectTeamMemberView {
+  id: number
+  team_id: number
+  role_key: string
+  display_name: string
+  nickname: string | null
+  avatar_json: string | null
+  duties: string
+  non_goals: string
+  work_instructions: string
+  bot_id: number | null
+  configured: boolean
+  enabled: boolean
+  template_version: number
+  custom_edited: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ProjectTeamView {
+  id: number
+  folder_id: number
+  folder_name: string | null
+  folder_path: string | null
+  folder_path_snapshot: string
+  path_changed: boolean
+  enabled: boolean
+  lead_bot_id: number
+  template_version: number
+  members: ProjectTeamMemberView[]
+  created_at: string
+  updated_at: string
+}
+
+export interface EnableProjectTeamRequest {
+  folder_id: number
+  lead_bot_id: number
+  role_keys?: string[]
+  enabled?: boolean
+}
+
+export interface UpsertTeamMemberRequest {
+  folder_id: number
+  member_id?: number | null
+  role_key: string
+  display_name: string
+  nickname?: string | null
+  avatar_json?: string | null
+  duties: string
+  non_goals: string
+  work_instructions: string
+  bot_id?: number | null
+  enabled?: boolean
+  sort_order?: number
+  custom_edited?: boolean
+}
+
+export type HandoffState =
+  | "draft"
+  | "handed_off"
+  | "accepted"
+  | "superseded"
+  | "canceled"
+
+export interface HandoffDelta {
+  previous_version: number
+  changed_fields: string[]
+  added_constraints: string[]
+  removed_constraints: string[]
+  added_non_goals: string[]
+  removed_non_goals: string[]
+  added_acceptance: string[]
+  removed_acceptance: string[]
+  added_allowed_materials: string[]
+  removed_allowed_materials: string[]
+  added_approval_scope: string[]
+  removed_approval_scope: string[]
+}
+
+export interface ProjectHandoffView {
+  id: number
+  handoff_uid: string
+  version: number
+  folder_id: number
+  source_bot_id: number | null
+  source_row_id: number | null
+  target_lead_bot_id: number
+  title: string
+  goal: string
+  constraints: string[]
+  non_goals: string[]
+  acceptance: string[]
+  allowed_materials: string[]
+  approval_scope: string[]
+  plan_id: number | null
+  state: HandoffState
+  delta?: HandoffDelta | null
+  created_at: string
+  updated_at: string
+}
+
+export interface UpsertHandoffRequest {
+  folder_id: number
+  handoff_uid: string
+  version?: number
+  source_bot_id?: number | null
+  source_row_id?: number | null
+  target_lead_bot_id?: number | null
+  title: string
+  goal: string
+  constraints?: string[]
+  non_goals?: string[]
+  acceptance?: string[]
+  allowed_materials?: string[]
+  approval_scope?: string[]
+  state?: HandoffState
+}
+
+export interface HandoffPlanStepInput {
+  title: string
+  prompt: string
+  member_id?: number | null
+  mode?: string | null
+  deliverable?: string | null
+  done_when?: string | null
+  depends_on?: number[]
+}
+
+export interface AcceptHandoffDraftResult {
+  handoff: ProjectHandoffView
+  plan_id: number
+  plan_bot_id: number
+  plan_state: "draft" | "running" | "stuck" | "stopped" | "done" | "canceled"
+  created: boolean
+}
+
+export type SubsessionPhase = "investigate" | "implement" | "verify" | "review"
+export type SubsessionStatus = "running" | "done" | "failed" | "canceled"
+
+export interface StartSubsessionRequest {
+  plan_id: number
+  step_id: number
+  dispatch_id?: number | null
+  member_id?: number | null
+  phase: SubsessionPhase
+  conversation_id?: number | null
+}
+
+export interface FinishSubsessionRequest {
+  id: number
+  status: Exclude<SubsessionStatus, "running">
+  summary?: string | null
+  diff_ref?: string | null
+  command_results?: unknown[] | null
+  unverified?: string[] | null
+  input_tokens?: number
+  output_tokens?: number
+}
+
+export interface SubsessionView {
+  id: number
+  plan_id: number
+  step_id: number
+  dispatch_id: number | null
+  member_id: number | null
+  phase: SubsessionPhase
+  conversation_id: number | null
+  status: SubsessionStatus
+  summary: string | null
+  diff_ref: string | null
+  command_results: unknown[]
+  unverified: string[]
+  input_tokens: number
+  output_tokens: number
+  created_at: string
+  updated_at: string
+}
+
+export interface StepSubsessionSummary {
+  plan_id: number
+  step_id: number
+  subsessions: SubsessionView[]
+  total_input_tokens: number
+  total_output_tokens: number
+  total_tokens: number
+}
+
+export type DelegationKind =
+  | "native_subagent"
+  | "session_delegation"
+  | "project_team_dispatch"
+
+// ─── Agent & Model Unified Management Center (Scheme C) ────────────────────
+
+export type PolicyScopeKind =
+  | "global_template"
+  | "project_default"
+  | "project_member"
+  | "bot_brain"
+  | "bot_work"
+
+export type PolicyPurpose = "brain" | "work"
+
+export type PolicyMode = "inherit" | "fixed" | "magpie_group"
+
+export type PolicyChannelKind = "direct_provider" | "magpie" | "native_cli"
+
+export type FallbackPolicy = "none" | "explicit_only" | "approved_group"
+
+export type IsolationMode =
+  | "session_level"
+  | "process_env"
+  | "unsupported_concurrent"
+
+export type ObservableGuarantee =
+  | "verified_fixed"
+  | "routed_group"
+  | "unverified_native_cli"
+  | "unknown"
+
+export type ResolutionLayerKind =
+  | "approved_snapshot"
+  | "project_member"
+  | "project_default"
+  | "global_template"
+  | "bot_brain"
+  | "bot_work"
+
+export type PolicyEntryKind =
+  | "global_pa"
+  | "global_template"
+  | "project_lead"
+  | "project_member"
+
+export interface ApprovedPolicySnapshot {
+  mode: PolicyMode
+  executor_agent_type?: string | null
+  channel_kind: PolicyChannelKind
+  provider_id?: number | null
+  fixed_model?: string | null
+  magpie_group?: string | null
+  reasoning_effort?: string | null
+  capabilities?: string[] | null
+  fallback_policy?: FallbackPolicy
+  budget_limit_usd?: number | null
+  max_tokens_per_task?: number | null
+}
+
+export interface ResolvePolicyRequest {
+  purpose: PolicyPurpose
+  folder_id?: number | null
+  role_key?: string | null
+  bot_id?: number | null
+  approved_snapshot?: ApprovedPolicySnapshot | null
+}
+
+export interface LayerEvaluation {
+  layer: ResolutionLayerKind
+  scope_id: number
+  role_key: string
+  present: boolean
+  won_selection: boolean
+  mode: PolicyMode | null
+  executor_agent_type: string | null
+  channel_kind: PolicyChannelKind | null
+  provider_id: number | null
+  fixed_model: string | null
+  magpie_group: string | null
+  reasoning_effort: string | null
+  capabilities: string[] | null
+  fallback_policy: FallbackPolicy | null
+  budget_limit_usd: number | null
+  max_tokens_per_task: number | null
+}
+
+export interface PolicyReceiptPreview {
+  selected_model: string | null
+  approved_policy: string
+  observable_actual_model: string
+}
+
+export interface EffectiveModelPolicy {
+  purpose: PolicyPurpose
+  configured: boolean
+  winning_scope: ResolutionLayerKind | null
+  mode: PolicyMode
+  executor_agent_type: string | null
+  channel_kind: PolicyChannelKind | null
+  provider_id: number | null
+  provider_name: string | null
+  fixed_model: string | null
+  magpie_group: string | null
+  reasoning_effort: string | null
+  capabilities: string[] | null
+  fallback_policy: FallbackPolicy
+  budget_cap_usd: number | null
+  max_tokens_cap: number | null
+  isolation_mode: IsolationMode
+  observable_guarantee: ObservableGuarantee
+  receipt_preview: PolicyReceiptPreview
+  layer_chain: LayerEvaluation[]
+  warnings: string[]
+}
+
+export interface PolicyRowView {
+  id: number
+  scope_kind: PolicyScopeKind
+  scope_id: number
+  role_key: string
+  purpose: PolicyPurpose
+  mode: PolicyMode
+  executor_agent_type: string | null
+  channel_kind: PolicyChannelKind
+  provider_id: number | null
+  fixed_model: string | null
+  magpie_group: string | null
+  reasoning_effort: string | null
+  capabilities: string[] | null
+  fallback_policy: FallbackPolicy
+  budget_limit_usd: number | null
+  max_tokens_per_task: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface UpsertModelPolicyRequest {
+  scope_kind: PolicyScopeKind
+  scope_id?: number
+  role_key?: string
+  purpose: PolicyPurpose
+  mode: PolicyMode
+  executor_agent_type?: string | null
+  channel_kind?: PolicyChannelKind
+  provider_id?: number | null
+  fixed_model?: string | null
+  magpie_group?: string | null
+  reasoning_effort?: string | null
+  capabilities?: string[] | null
+  fallback_policy?: FallbackPolicy
+  budget_limit_usd?: number | null
+  max_tokens_per_task?: number | null
+}
+
+export interface DeleteModelPolicyRequest {
+  id?: number | null
+  scope_kind?: PolicyScopeKind | null
+  scope_id?: number | null
+  role_key?: string | null
+  purpose?: PolicyPurpose | null
+}
+
+export interface PolicyProviderSummary {
+  id: number
+  name: string
+  preset_id: string | null
+  is_magpie: boolean
+  protocols: string[]
+  models: string[]
+}
+
+export interface PolicyEntrySummary {
+  entry_key: string
+  entry_kind: PolicyEntryKind
+  label: string
+  subtitle: string | null
+  folder_id: number | null
+  folder_name: string | null
+  bot_id: number | null
+  member_id: number | null
+  role_key: string | null
+  brain_scope_kind: PolicyScopeKind
+  work_scope_kind: PolicyScopeKind
+  scope_id: number
+  scope_role_key: string
+  brain_policy: PolicyRowView | null
+  work_policy: PolicyRowView | null
+  brain_effective: EffectiveModelPolicy
+  work_effective: EffectiveModelPolicy
+}
+
+export interface ProjectPolicyGroup {
+  folder_id: number
+  folder_name: string
+  folder_path: string
+  team_enabled: boolean
+  lead_bot_id: number
+  lead: PolicyEntrySummary
+  members: PolicyEntrySummary[]
+}
+
+export interface ModelPolicyOverview {
+  folder_id_filter: number | null
+  global_pa: PolicyEntrySummary | null
+  global_templates: PolicyEntrySummary[]
+  projects: ProjectPolicyGroup[]
+  direct_providers: PolicyProviderSummary[]
+  magpie_providers: PolicyProviderSummary[]
+  magpie_available: boolean
+  available_executors: string[]
+}
+
+// ─── Dev Workbench Deterministic Summary ───────────────────────────────────
+
+export type WorkbenchMemberRunStatus =
+  | "pending"
+  | "running"
+  | "delivered"
+  | "idle"
+
+export interface WorkbenchTerminalTarget {
+  folderId: number
+  workTaskId: number
+  expectWorktreeFolderId: number
+  expectRunSeq: number
+}
+
+export interface WorkbenchTerminalSession {
+  folderId: number
+  workTaskId: number
+  worktreeFolderId: number
+  worktreePath: string
+  runSeq: number
+  terminalId: string
+  generation: string
+  alive: boolean
+}
+
+export interface WorkbenchProjectSummary {
+  folder_id: number
+  name: string
+  path: string
+  git_branch: string | null
+  team_enabled: boolean
+  lead_bot_id: number | null
+  running_count: number
+  pending_decision_count: number
+  blocker_count: number
+  delivered_count: number
+}
+
+export interface WorkbenchDecisionItem {
+  id: string
+  folder_id: number
+  kind:
+    | "handoff_draft"
+    | "plan_draft"
+    | "step_confirm"
+    | "review_task"
+    | "acceptance_asked"
+    | string
+  title: string
+  summary: string | null
+  plan_id: number | null
+  step_seq: number | null
+  handoff_id: number | null
+  dispatch_id: number | null
+  work_task_id: number | null
+  conversation_id: number | null
+  worktree_folder_id: number | null
+  created_at: string
+}
+
+export interface WorkbenchHomeView {
+  projects: WorkbenchProjectSummary[]
+  active_handoffs: ProjectHandoffView[]
+  pending_decisions: WorkbenchDecisionItem[]
+  last_synced_at: string
+  sync_fingerprint: string
+}
+
+export interface WorkbenchProjectHeader {
+  folder_id: number
+  name: string
+  path: string
+  git_branch: string | null
+  path_changed: boolean
+}
+
+export interface WorkbenchMemberStatus {
+  member_id: number
+  role_key: string
+  display_name: string
+  nickname: string | null
+  bot_id: number | null
+  enabled: boolean
+  configured: boolean
+  status: WorkbenchMemberRunStatus
+  active_dispatch_id: number | null
+  stop_target: {
+    owner_bot_id: number
+    dispatch_id: number
+    updated_at: string
+    run_seq: number | null
+    task_updated_at: string | null
+  } | null
+  active_work_task_id: number | null
+  active_conversation_id: number | null
+  active_worktree_folder_id: number | null
+  has_unread: boolean
+  run_finished: boolean
+  acceptance_passed: boolean
+  duties: string
+  non_goals: string
+  work_instructions: string
+}
+
+export interface WorkbenchPlanStepItem {
+  id: number
+  seq: number
+  title: string
+  target_kind: "bot" | "self"
+  target_id: number
+  target_name: string
+  mode: string | null
+  project_id: number | null
+  depends_on: number[]
+  state: "pending" | "running" | "done" | "failed" | "canceled" | "stopped"
+  confirmed: boolean
+  dispatch_id: number | null
+  work_task_id: number | null
+  conversation_id: number | null
+  worktree_folder_id: number | null
+  subsession_count: number
+  subsession_total_tokens: number
+  error: string | null
+  result: string | null
+  base_branch: string | null
+  base_sha: string | null
+  base_dirty: boolean
+}
+
+export interface WorkbenchPlanItem {
+  id: number
+  bot_id: number
+  title: string
+  goal: string | null
+  state: "draft" | "running" | "stuck" | "stopped" | "done" | "canceled"
+  stuck_reason: string | null
+  steps: WorkbenchPlanStepItem[]
+  done_steps: number
+  total_steps: number
+  created_at: string
+  updated_at: string
+}
+
+export interface WorkbenchBlockerItem {
+  id: string
+  folder_id: number
+  kind:
+    | "step_failed"
+    | "plan_stuck"
+    | "task_failed"
+    | "dispatch_failed"
+    | "path_changed"
+    | "branch_drift"
+    | "config_drift"
+    | "loop_detected"
+    | "unreadable_config"
+    | string
+  title: string
+  detail: string
+  plan_id: number | null
+  step_seq: number | null
+  dispatch_id: number | null
+  work_task_id: number | null
+  conversation_id: number | null
+  worktree_folder_id: number | null
+}
+
+export interface WorkbenchDeliveryItem {
+  work_task_id: number | null
+  dispatch_id: number | null
+  conversation_id: number | null
+  worktree_folder_id: number | null
+  title: string
+  status: string
+  files_changed: number | null
+  additions: number | null
+  deletions: number | null
+  acceptance_state: string | null
+  evidence_verified: boolean
+}
+
+export interface ProjectWorkbenchView {
+  project: WorkbenchProjectHeader
+  team: ProjectTeamView | null
+  members: WorkbenchMemberStatus[]
+  handoffs: ProjectHandoffView[]
+  plans: WorkbenchPlanItem[]
+  pending_decisions: WorkbenchDecisionItem[]
+  blockers: WorkbenchBlockerItem[]
+  deliveries: WorkbenchDeliveryItem[]
+  last_synced_at: string
+  sync_fingerprint: string
+}
+
+// ─── 4-Layer Agent Memory & Member Experience Lifecycle ────────────────────
+
+export type ExperienceLayer =
+  | "l1_global"
+  | "l2_project"
+  | "l3_member"
+  | "l4_task"
+
+export type ExperienceStatus =
+  | "candidate"
+  | "confirmed"
+  | "needs_review"
+  | "revoked"
+  | "deleted"
+
+export interface ExperienceEvidenceRef {
+  task_id: number | null
+  round: number | null
+  base_commit: string | null
+  relative_paths: string[]
+  verification_summary: string | null
+  result_digest: string | null
+  checksum: string | null
+}
+
+export interface ExperienceConflict {
+  existing_id: number
+  existing_uid: string
+  existing_version: number
+  existing_title: string
+  existing_status: ExperienceStatus
+  reason: string
+}
+
+export interface ExperienceView {
+  id: number
+  experience_uid: string
+  version: number
+  layer: ExperienceLayer
+  folder_id: number | null
+  member_id: number | null
+  bot_id: number | null
+  module_scope: string
+  task_type: string
+  keywords: string[]
+  title: string
+  body: string
+  applicability: string
+  status: ExperienceStatus
+  source_task_id: number | null
+  source_round: number | null
+  evidence_ref: ExperienceEvidenceRef | null
+  cross_project_allowed: boolean
+  private_marked: boolean
+  superseded_by_version: number | null
+  conflicts: ExperienceConflict[]
+  created_at: string
+  updated_at: string
+  revoked_at: string | null
+}
+
+export interface ListExperienceRequest {
+  layer?: ExperienceLayer | null
+  status?: ExperienceStatus | null
+  folder_id?: number | null
+  member_id?: number | null
+  bot_id?: number | null
+  include_superseded?: boolean
+  include_deleted?: boolean
+}
+
+export interface CreateCandidateRequest {
+  layer: ExperienceLayer
+  folder_id?: number | null
+  member_id?: number | null
+  bot_id?: number | null
+  module_scope?: string
+  task_type?: string
+  keywords?: string[]
+  title: string
+  body: string
+  applicability?: string
+  source_task_id?: number | null
+  source_round?: number | null
+  evidence_ref?: Partial<ExperienceEvidenceRef> | null
+  cross_project_allowed?: boolean
+  private_marked?: boolean
+}
+
+export interface CreateCandidateResult {
+  experience: ExperienceView
+  deduplicated: boolean
+  conflicts: ExperienceConflict[]
+}
+
+export interface ConfirmCandidateRequest {
+  title?: string | null
+  body?: string | null
+  applicability?: string | null
+  layer?: ExperienceLayer | null
+  module_scope?: string | null
+  task_type?: string | null
+  keywords?: string[] | null
+  cross_project_allowed?: boolean | null
+  private_marked?: boolean | null
+}
+
+export interface EditExperienceRequest {
+  title?: string | null
+  body?: string | null
+  applicability?: string | null
+  layer?: ExperienceLayer | null
+  module_scope?: string | null
+  task_type?: string | null
+  keywords?: string[] | null
+  cross_project_allowed?: boolean | null
+  private_marked?: boolean | null
+}
+
+export interface ExperienceRecallRequest {
+  dispatch_id?: number | null
+  conversation_id?: number | null
+  folder_id?: number | null
+  member_id?: number | null
+  bot_id?: number | null
+  module_scope?: string
+  task_type?: string
+  relative_paths?: string[]
+  query_text?: string
+  keywords?: string[]
+  allow_cross_project_reuse?: boolean
+  target_window?: number
+  window_reliable?: boolean
+  occupied_tokens?: number
+  required_input_tokens?: number
+  uncounted_attachment_tokens?: number
+  work_reserve_tokens?: number
+  record_recall?: boolean
+}
+
+export interface RecalledExperienceItem {
+  id: number
+  experience_uid: string
+  version: number
+  layer: ExperienceLayer
+  folder_id: number | null
+  member_id: number | null
+  title: string
+  body: string
+  applicability: string
+  score: number
+  tokens_estimated: number
+  cross_project_reused: boolean
+}
+
+export interface RecallBudgetBreakdown {
+  target_window: number
+  window_reliable: boolean
+  occupied_tokens: number
+  required_input_tokens: number
+  uncounted_attachment_tokens: number
+  work_reserve_tokens: number
+  remaining_tokens: number
+  window_percent_cap: number
+  hard_token_cap: number
+  optional_budget: number
+  used_tokens: number
+  max_items: number
+  skipped_for_budget: number
+  skipped_for_dedup: number
+  skipped_for_scope: number
+  skipped_for_relevance: number
+  required_input_preserved: boolean
+}
+
+export interface ExperienceRecallResult {
+  items: RecalledExperienceItem[]
+  prompt_block: string
+  budget: RecallBudgetBreakdown
+  model_calls: number
+}
+
+export interface TaskRecalledExperienceView {
+  recall_log_id: number
+  dispatch_id: number
+  conversation_id: number | null
+  experience_uid: string
+  version: number
+  tokens_estimated: number
+  recalled_at: string
+  experience: ExperienceView | null
+}
+
+// ─── Encrypted Personal Knowledge Backup & Migration ─────────────────────────
+
+export interface KnowledgeBackupScope {
+  include_global_pa_persona: boolean
+  include_global_pa_memory: boolean
+  include_project_knowledge: boolean
+  include_team_config: boolean
+  include_member_experiences: boolean
+  include_minimal_evidence: boolean
+  folder_ids?: number[] | null
+}
+
+export interface SecretWarning {
+  location: string
+  kind: string
+  redacted: boolean
+}
+
+export interface KnowledgeExportRequest {
+  dest_path: string
+  scope: KnowledgeBackupScope
+  passphrase?: string | null
+}
+
+export interface KnowledgeExportResult {
+  path: string
+  encrypted: boolean
+  format_version: number
+  pa_files_count: number
+  teams_count: number
+  members_count: number
+  policies_count: number
+  experiences_count: number
+  secret_warnings: SecretWarning[]
+}
+
+export interface KnowledgePreviewRequest {
+  package_path: string
+  passphrase?: string | null
+}
+
+export interface KnowledgeSectionCounts {
+  pa_files: number
+  project_teams: number
+  team_members: number
+  model_policies: number
+  experiences: number
+}
+
+export interface FolderRebindHint {
+  old_folder_id: number
+  folder_path_hint: string
+}
+
+export interface BotRebindHint {
+  old_bot_id: number
+  bot_uid: string | null
+  bot_kind: string
+}
+
+export interface KnowledgeImportPreview {
+  format_version: number
+  app_version: string
+  exported_at: string
+  source_host_hint: string
+  encrypted: boolean
+  included_scopes: KnowledgeBackupScope
+  counts: KnowledgeSectionCounts
+  duplicate_experiences: string[]
+  conflicts: string[]
+  tombstones: string[]
+  missing_evidence: string[]
+  secret_warnings: SecretWarning[]
+  folder_rebind_hints: FolderRebindHint[]
+  bot_rebind_hints: BotRebindHint[]
+  no_credentials_inherited: boolean
+}
+
+export interface KnowledgeImportRequest {
+  package_path: string
+  passphrase?: string | null
+  rebind_folders: Record<number, number>
+  rebind_bots: Record<number, number>
+  confirm_verified_evidence: boolean
+}
+
+export interface KnowledgeImportResult {
+  applied_pa_files: number
+  applied_teams: number
+  applied_members: number
+  applied_policies: number
+  applied_experiences: number
+  skipped_duplicates: number
+  skipped_revoked_precedence: number
+  marked_needs_review: number
+  marked_confirmed: number
+  rolled_back: boolean
+  secret_warnings: SecretWarning[]
+}
+
+// ─── Remote Access, EasyTier Adapter & Mobile L3 ──────────────────────────────
+
+export type RemoteAccessMode = "local_only" | "lan_explicit" | "easy_tier_only"
+export type TlsMode = "none" | "proxy_tls"
+export type EasyTierAdapterKind = "external_existing" | "app_managed"
+export type EngineRole = "here" | "elsewhere"
+
+export interface RemoteAccessConfig {
+  mode: RemoteAccessMode
+  selectedAddress: string | null
+  port: number
+  externalUrl: string | null
+  tlsMode: TlsMode
+  easytierAdapterKind: EasyTierAdapterKind
+  easytierNetworkName: string | null
+  easytierBinaryPath: string | null
+  allowWildcard: boolean
+  autoStart: boolean
+}
+
+export interface ValidatedEndpoint {
+  mode: RemoteAccessMode
+  bindIp: string
+  port: number
+  actualListenEndpoint: string
+  externalUrl: string | null
+  qrPayload: string | null
+  qrValid: boolean
+}
+
+export interface RemoteEndpointError {
+  code:
+    | "invalid_address"
+    | "wildcard_not_allowed"
+    | "virtual_address_unavailable"
+    | "address_not_on_host"
+  message: string
+}
+
+export interface EasyTierStatus {
+  adapterKind: EasyTierAdapterKind
+  installed: boolean
+  running: boolean
+  ownedByApp: boolean
+  virtualIp: string | null
+  networkName: string | null
+  healthy: boolean
+  error: string | null
+}
+
+export interface ResidentHostStatus {
+  engineRole: EngineRole
+  lockHolder: string | null
+  lockPath: string
+  writable: boolean
+  reconnectSafe: boolean
+  policyNote: string
+}
+
+export interface MobileCapabilitiesView {
+  apiVersion: string
+  reachable: boolean
+  authRequired: boolean
+  engineWritable: boolean
+  canCreateTask: boolean
+  canApproveDispatch: boolean
+  canStopRetryAccept: boolean
+  canMergePublishSeparately: boolean
+  canTerminalWriteSeparately: boolean
+}
+
+export interface RemoteAccessStatusView {
+  config: RemoteAccessConfig
+  hostInterfaces: string[]
+  validation: ValidatedEndpoint | null
+  validationError: RemoteEndpointError | null
+  qrInvalidated: boolean
+  easytier: EasyTierStatus
+  residentHost: ResidentHostStatus
+  mobileCapabilities: MobileCapabilitiesView
+  authRevokedAt: string | null
 }

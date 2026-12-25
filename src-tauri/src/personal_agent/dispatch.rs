@@ -144,6 +144,13 @@ pub struct ValidDispatch {
     pub pr_fix: Option<super::pr_auto::PrFix>,
     /// The failed work it takes over (B1).
     pub replaces: Option<i32>,
+    /// Git base branch pinned when a plan step was approved.
+    pub base_branch: Option<String>,
+    /// Git HEAD SHA captured alongside `base_branch`.
+    pub base_sha: Option<String>,
+    /// Explicit per-dispatch override for board auto-merge (`Some(false)` keeps
+    /// project auto-merge from widening a step's explicit approval).
+    pub allow_auto_merge: Option<bool>,
 }
 
 impl ValidDispatch {
@@ -601,8 +608,126 @@ pub fn work_fingerprint(w: &DispatchWorkSnapshot) -> String {
     .to_string()
 }
 
+/// Stable SHA-256 hex digest of a step's `work_fingerprint`, safe to expose on
+/// plan cards and send back as an optimistic-concurrency token without
+/// revealing raw config or standing instructions.
+pub fn work_snapshot_hash(fingerprint: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let digest = Sha256::digest(fingerprint.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Non-sensitive display metadata extracted from a work snapshot/fingerprint.
+/// Never carries standing `instructions` or raw `agent_options`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkDisplayMeta {
+    pub agent_type: AgentType,
+    pub agent_label: String,
+    pub work_model: Option<String>,
+}
+
+/// Extract a non-sensitive model label from an `AssistantLabelSnapshot`,
+/// only from an option whose id is `model` (case-insensitive).
+pub fn work_model_of_label(label: Option<&crate::models::AssistantLabelSnapshot>) -> Option<String> {
+    let label = label?;
+    label
+        .options
+        .iter()
+        .find(|o| o.id.eq_ignore_ascii_case("model") && !o.value_label.trim().is_empty())
+        .map(|o| o.value_label.trim().to_string())
+}
+
+/// Parse non-sensitive display metadata from a serialized `work_fingerprint` JSON.
+/// Never reads or returns `instructions` or raw `agent_options`.
+pub fn work_display_of_fingerprint(fingerprint: &str) -> Option<WorkDisplayMeta> {
+    let v: serde_json::Value = serde_json::from_str(fingerprint).ok()?;
+    let obj = v.as_object()?;
+    let agent_type: AgentType = serde_json::from_value(obj.get("agent_type")?.clone()).ok()?;
+    let label = match obj.get("label_snapshot") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Object(map)) => Some(map),
+        Some(_) => return None,
+    };
+    let registry_name = crate::acp::registry::get_agent_meta(agent_type).name.trim();
+    let agent_label = if !registry_name.is_empty() {
+        registry_name.to_string()
+    } else {
+        label
+            .and_then(|l| l.get("agent"))
+            .and_then(|a| a.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| agent_type.to_string())
+    };
+    let work_model = label.and_then(|l| {
+        l.get("options")
+            .and_then(|o| o.as_array())
+            .and_then(|opts| {
+                opts.iter().find_map(|o| {
+                    let is_model = o
+                        .get("id")
+                        .and_then(|id| id.as_str())
+                        .is_some_and(|id| id.eq_ignore_ascii_case("model"));
+                    if !is_model {
+                        return None;
+                    }
+                    o.get("value_label")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+            })
+    });
+    Some(WorkDisplayMeta {
+        agent_type,
+        agent_label,
+        work_model,
+    })
+}
+
+/// Concise, non-sensitive summary of what changed between two work config
+/// fingerprints. Never leaks `instructions` text or raw `agent_options` values.
+pub fn work_change_summary(old_fp: &str, new_fp: &str) -> Option<String> {
+    if old_fp == new_fp {
+        return None;
+    }
+    let Some(old) = work_display_of_fingerprint(old_fp) else {
+        return Some("Work configuration updated".to_string());
+    };
+    let Some(new) = work_display_of_fingerprint(new_fp) else {
+        return Some("Work configuration updated".to_string());
+    };
+    let mut parts = Vec::new();
+    if old.agent_type != new.agent_type {
+        parts.push(format!("Work Agent: {} → {}", old.agent_label, new.agent_label));
+    }
+    if old.work_model != new.work_model {
+        parts.push(format!(
+            "Model: {} → {}",
+            old.work_model.as_deref().unwrap_or("Unknown"),
+            new.work_model.as_deref().unwrap_or("Unknown")
+        ));
+    }
+    if parts.is_empty() {
+        Some("Work configuration updated".to_string())
+    } else {
+        Some(parts.join("; "))
+    }
+}
+
+pub fn try_work_of(d: &dispatch_entity::Model) -> Option<DispatchWorkSnapshot> {
+    serde_json::from_str(&d.work_snapshot).ok()
+}
+
 pub fn work_of(d: &dispatch_entity::Model) -> DispatchWorkSnapshot {
-    serde_json::from_str(&d.work_snapshot).unwrap_or(DispatchWorkSnapshot {
+    try_work_of(d).unwrap_or(DispatchWorkSnapshot {
         name: String::new(),
         bot_uid: None,
         agent_type: AgentType::ClaudeCode,
@@ -610,6 +735,13 @@ pub fn work_of(d: &dispatch_entity::Model) -> DispatchWorkSnapshot {
         label_snapshot: None,
         instructions: String::new(),
         dispatcher: None,
+        base_branch: None,
+        base_sha: None,
+        allow_auto_merge: None,
+        team_id: None,
+        member_id: None,
+        role_key: None,
+        template_version: None,
     })
 }
 
@@ -717,6 +849,9 @@ impl PersonalAgentEngine {
             lineage: svc::Lineage::default(),
             pr_fix: None,
             replaces: req.replaces,
+            base_branch: None,
+            base_sha: None,
+            allow_auto_merge: None,
         })
     }
 
@@ -746,6 +881,13 @@ impl PersonalAgentEngine {
             label_snapshot: Some(work.label_snapshot),
             instructions: row.work_instructions.clone().unwrap_or_default(),
             dispatcher: Some(self.dispatcher_brief().await),
+            base_branch: None,
+            base_sha: None,
+            allow_auto_merge: None,
+            team_id: None,
+            member_id: None,
+            role_key: None,
+            template_version: None,
         })
     }
 
@@ -787,6 +929,9 @@ impl PersonalAgentEngine {
             lineage,
             pr_fix,
             replaces,
+            base_branch,
+            base_sha,
+            allow_auto_merge,
         } = v;
         // Everything but codeg's own check hands over what it was made from.
         if !is_check && sources.is_empty() {
@@ -831,10 +976,19 @@ impl PersonalAgentEngine {
         let handover = handover.as_ref();
         // What runs it: this assistant's own, as it is the moment it goes
         // out — unless a plan step named another assistant's.
-        let snapshot = match work {
+        let mut snapshot = match work {
             Some(work) => work,
             None => self.work_snapshot().await?,
         };
+        if base_branch.is_some() {
+            snapshot.base_branch = base_branch;
+        }
+        if base_sha.is_some() {
+            snapshot.base_sha = base_sha;
+        }
+        if allow_auto_merge.is_some() {
+            snapshot.allow_auto_merge = allow_auto_merge;
+        }
         let origin_batch_id = match &auth {
             DispatchAuth::Ledgered { batch_id, .. } => Some(*batch_id),
             DispatchAuth::Card { .. } | DispatchAuth::Routine { .. } | DispatchAuth::Op { .. } => {
@@ -1359,7 +1513,8 @@ impl PersonalAgentEngine {
                 .and_then(|l| serde_json::to_value(l).ok()),
             deliverable: (d.deliverable.as_deref() == Some("report"))
                 .then(|| crate::models::DELIVERABLE_REPORT.to_string()),
-            base_branch: None,
+            base_branch: work.base_branch.clone(),
+            allow_auto_merge: work.allow_auto_merge,
             executor_name: Some(work.name.clone()),
             // The assistant's work tuple, as it is now, is the task's own.
             agent_config_frozen: true,
@@ -1422,7 +1577,7 @@ impl PersonalAgentEngine {
             crate::web::event_bridge::WORK_TASK_CHANGED_EVENT,
             crate::web::event_bridge::WorkTaskChange::Upsert { id: task.id },
         );
-        let engine = crate::work_task::engine().ok_or("the task engine is not running")?;
+        let engine = self.task_engine().ok_or("the task engine is not running")?;
         // Stopped since (the stop's own cancel takes the task with it): no
         // start.
         if self.was_stopped(d.id).await {
@@ -3845,7 +4000,7 @@ impl PersonalAgentEngine {
             .filter_map(|b| serde_json::to_value(b).ok())
             .collect();
         let task_id = d.work_task_id.ok_or("this dispatch has no task yet")?;
-        let engine = crate::work_task::engine().ok_or("the task engine is not running")?;
+        let engine = self.task_engine().ok_or("the task engine is not running")?;
         let task = crate::db::service::work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
@@ -4434,6 +4589,107 @@ mod tests {
         assert_eq!(
             RoundEnd::Stop("end_turn".into()).told(None).outcome(),
             (DispatchState::Completed, None)
+        );
+    }
+
+    #[test]
+    fn work_model_does_not_fall_back_to_mode_or_agent() {
+        let label_full_access = crate::models::AssistantLabelSnapshot {
+            agent: "Codex".into(),
+            mode: Some("Full Access".into()),
+            options: vec![],
+        };
+        assert_eq!(
+            work_model_of_label(Some(&label_full_access)),
+            None,
+            "mode is not a model name"
+        );
+
+        let snap_full_access = DispatchWorkSnapshot {
+            name: "Worker".into(),
+            bot_uid: Some("bot-1".into()),
+            agent_type: AgentType::Codex,
+            agent_options: Default::default(),
+            label_snapshot: Some(label_full_access),
+            instructions: String::new(),
+            dispatcher: None,
+            base_branch: None,
+            base_sha: None,
+            allow_auto_merge: None,
+            team_id: None,
+            member_id: None,
+            role_key: None,
+            template_version: None,
+        };
+        let fp_full_access = work_fingerprint(&snap_full_access);
+        let meta = work_display_of_fingerprint(&fp_full_access).expect("valid fingerprint");
+        assert_eq!(meta.agent_type, AgentType::Codex);
+        assert_eq!(
+            meta.work_model, None,
+            "work_display_of_fingerprint must not fall back to mode"
+        );
+
+        let snap_plan = DispatchWorkSnapshot {
+            label_snapshot: Some(crate::models::AssistantLabelSnapshot {
+                agent: "Codex".into(),
+                mode: Some("Plan".into()),
+                options: vec![],
+            }),
+            ..snap_full_access
+        };
+        let fp_plan = work_fingerprint(&snap_plan);
+        assert_eq!(
+            work_change_summary(&fp_full_access, &fp_plan),
+            Some("Work configuration updated".to_string()),
+            "mode-only change must not fabricate a Model diff"
+        );
+    }
+
+    #[test]
+    fn work_model_extracts_model_option_when_mode_absent() {
+        let label_model_only = crate::models::AssistantLabelSnapshot {
+            agent: "Codex".into(),
+            mode: None,
+            options: vec![crate::models::AssistantOptionLabel {
+                id: "model".into(),
+                kind: crate::models::AssistantOptionKind::Select,
+                name: "Model".into(),
+                value_label: "gpt-5.3-codex".into(),
+            }],
+        };
+        assert_eq!(
+            work_model_of_label(Some(&label_model_only)),
+            Some("gpt-5.3-codex".to_string())
+        );
+
+        let snap = DispatchWorkSnapshot {
+            name: "Worker".into(),
+            bot_uid: Some("bot-1".into()),
+            agent_type: AgentType::Codex,
+            agent_options: Default::default(),
+            label_snapshot: Some(label_model_only),
+            instructions: String::new(),
+            dispatcher: None,
+            base_branch: None,
+            base_sha: None,
+            allow_auto_merge: None,
+            team_id: None,
+            member_id: None,
+            role_key: None,
+            template_version: None,
+        };
+        let fp = work_fingerprint(&snap);
+        let meta = work_display_of_fingerprint(&fp).expect("valid fingerprint");
+        assert_eq!(meta.agent_type, AgentType::Codex);
+        assert_eq!(meta.work_model, Some("gpt-5.3-codex".to_string()));
+
+        // Strict parsing rejects malformed JSON, non-object JSON, or invalid agent_type.
+        assert_eq!(work_display_of_fingerprint("{not json"), None);
+        assert_eq!(work_display_of_fingerprint("[]"), None);
+        assert_eq!(work_display_of_fingerprint("{}"), None);
+        assert_eq!(
+            work_display_of_fingerprint(r#"{"agent_type":"no_such_agent"}"#),
+            None
         );
     }
 }

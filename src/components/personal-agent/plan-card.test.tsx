@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import type { PlanStepView, PlanView, TimelineRow } from "@/lib/types"
 import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
+import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 const api = vi.hoisted(() => ({
   personalAgentNoticeAct: vi.fn(async () => ({})),
@@ -55,6 +56,23 @@ function step(seq: number, over: Partial<PlanStepView> = {}): PlanStepView {
     ended_at: null,
     ...over,
   }
+}
+
+function crossTaskStep(
+  seq: number,
+  over: Partial<PlanStepView> = {}
+): PlanStepView {
+  return step(seq, {
+    target_kind: "bot",
+    target_name: "Dev",
+    mode: "task",
+    project_id: 1,
+    project_name: "codeg",
+    deliverable: "change",
+    agent_type: "codex",
+    work_model: "gpt-5.4",
+    ...over,
+  })
 }
 
 function plan(over: Partial<PlanView> = {}): PlanView {
@@ -149,6 +167,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   usePersonalAgentActivity.setState({ reads: {} })
+  usePersonalAgentUi.setState({ work: null, workOpen: false })
 })
 
 describe("the plan card", () => {
@@ -357,5 +376,405 @@ describe("the plan card", () => {
     expect(
       planOf({ id: 1, title: "x", state: "done", steps: [] })?.changes
     ).toEqual([])
+  })
+
+  it("shows self and cross-assistant task, session, chat, and pure message inquiry shapes", () => {
+    const p = plan({
+      state: "draft",
+      done: 0,
+      total: 6,
+      steps: [
+        step(1, {
+          target_kind: "self",
+          target_id: 1,
+          target_name: "Aide",
+          mode: "task",
+          project_id: 1,
+          project_name: "codeg",
+          deliverable: "change",
+          agent_type: "codex",
+          work_model: "gpt-5.4",
+          ready: true,
+          confirmed: false,
+        }),
+        crossTaskStep(2, {
+          target_id: 2,
+          project_id: 2,
+          project_name: "api-svc",
+          ready: true,
+          confirmed: false,
+        }),
+        crossTaskStep(3, {
+          target_id: 3,
+          target_name: "Reviewer",
+          project_id: 2,
+          project_name: "api-svc",
+          deliverable: "report",
+          agent_type: "claude_code",
+          work_model: "claude-sonnet-4",
+          ready: true,
+          confirmed: false,
+        }),
+        step(4, {
+          target_kind: "bot",
+          target_id: 4,
+          target_name: "Inspector",
+          mode: "session",
+          project_id: 3,
+          project_name: "docs-site",
+          deliverable: null,
+          agent_type: "claude_code",
+          work_model: "claude-opus-4",
+          ready: true,
+          confirmed: false,
+        }),
+        step(5, {
+          target_kind: "bot",
+          target_id: 5,
+          target_name: "Advisor",
+          mode: "chat",
+          project_id: null,
+          project_name: null,
+          deliverable: null,
+          agent_type: "codex",
+          work_model: "gpt-5.4",
+          ready: true,
+          confirmed: false,
+        }),
+        step(6, {
+          target_kind: "bot",
+          target_id: 6,
+          target_name: "Ops",
+          mode: null,
+          project_id: null,
+          project_name: null,
+          deliverable: null,
+        }),
+      ],
+    })
+    const { container } = draw(card(p))
+
+    const s1 = container.querySelector("[data-pa-plan-step='1']")!
+    expect(s1.querySelector("[data-pa-plan-step-who]")?.textContent).toBe(
+      "itself"
+    )
+    expect(s1.textContent).toContain("Kanban task · codeg")
+    expect(s1.textContent).toContain("isolated worktree")
+    expect(s1.textContent).toContain("Code change")
+    expect(s1.textContent).toContain("Work Agent: Codex")
+    expect(s1.textContent).toContain("Model: gpt-5.4")
+
+    const s2 = container.querySelector("[data-pa-plan-step='2']")!
+    expect(s2.querySelector("[data-pa-plan-step-who]")?.textContent).toBe("Dev")
+    expect(s2.textContent).toContain("Kanban task · api-svc")
+    expect(s2.textContent).toContain("isolated worktree")
+    expect(s2.textContent).toContain("Code change")
+    expect(s2.textContent).toContain("Work Agent: Codex")
+    expect(s2.textContent).toContain("Model: gpt-5.4")
+
+    const s3 = container.querySelector("[data-pa-plan-step='3']")!
+    expect(s3.querySelector("[data-pa-plan-step-who]")?.textContent).toBe(
+      "Reviewer"
+    )
+    expect(s3.textContent).toContain("Kanban task · api-svc")
+    expect(s3.textContent).toContain("isolated worktree")
+    expect(s3.textContent).toContain("Report")
+    expect(s3.textContent).toContain("Work Agent: Claude Code")
+    expect(s3.textContent).toContain("Model: claude-sonnet-4")
+
+    const s4 = container.querySelector("[data-pa-plan-step='4']")!
+    expect(s4.querySelector("[data-pa-plan-step-who]")?.textContent).toBe(
+      "Inspector"
+    )
+    expect(s4.textContent).toContain("Work session · docs-site")
+    expect(s4.textContent).toContain("current checkout")
+    expect(s4.textContent).toContain("Work Agent: Claude Code")
+    expect(s4.textContent).toContain("Model: claude-opus-4")
+    expect(s4.textContent).not.toContain("isolated worktree")
+    expect(s4.textContent).not.toContain("Code change")
+
+    const s5 = container.querySelector("[data-pa-plan-step='5']")!
+    expect(s5.querySelector("[data-pa-plan-step-who]")?.textContent).toBe(
+      "Advisor"
+    )
+    expect(s5.textContent).toContain("Chat")
+    expect(s5.textContent).toContain("no project")
+    expect(s5.textContent).toContain("Work Agent: Codex")
+    expect(s5.textContent).toContain("Model: gpt-5.4")
+    expect(s5.textContent).not.toContain("isolated worktree")
+    expect(s5.textContent).not.toContain("current checkout")
+
+    const s6 = container.querySelector("[data-pa-plan-step='6']")!
+    expect(s6.querySelector("[data-pa-plan-step-who]")?.textContent).toBe("Ops")
+    expect(s6.textContent).toContain("Message inquiry")
+    expect(s6.textContent).not.toContain("Kanban task")
+    expect(s6.textContent).not.toContain("Work session")
+    expect(s6.textContent).not.toContain("isolated worktree")
+    expect(s6.textContent).not.toContain("Work Agent:")
+  })
+
+  it("renders Unknown for missing historical work metadata and never leaks sensitive config", () => {
+    const p = plan({
+      state: "draft",
+      done: 0,
+      total: 2,
+      steps: [
+        crossTaskStep(1, {
+          project_id: 9,
+          project_name: null,
+          deliverable: null,
+          agent_type: undefined,
+          work_model: null,
+          work_instructions: "SECRET_PRIVATE_INSTRUCTIONS",
+          raw_config: '{"api_key":"sk-secret-123"}',
+          env: { SECRET_TOKEN: "tok-999" },
+        } as unknown as Partial<PlanStepView>),
+        step(2, {
+          target_kind: "bot",
+          target_name: "Inspector",
+          mode: "session",
+          project_id: 10,
+          project_name: null,
+          deliverable: null,
+          agent_type: undefined,
+        }),
+      ],
+    })
+    const { container } = draw(card(p))
+
+    const s1 = container.querySelector("[data-pa-plan-step='1']")!
+    expect(s1.textContent).toContain("Kanban task · Unknown")
+    expect(s1.textContent).toContain("isolated worktree")
+    expect(s1.textContent).toContain("Deliverable: Unknown")
+    expect(s1.textContent).toContain("Work Agent: Unknown")
+    expect(s1.textContent).toContain("Model: Unknown")
+    expect(container.textContent).not.toContain("SECRET_PRIVATE_INSTRUCTIONS")
+    expect(container.textContent).not.toContain("sk-secret-123")
+    expect(container.textContent).not.toContain("tok-999")
+    expect(container.textContent).not.toContain("api_key")
+
+    const s2 = container.querySelector("[data-pa-plan-step='2']")!
+    expect(s2.textContent).toContain("Work session · Unknown")
+    expect(s2.textContent).toContain("current checkout")
+    expect(s2.textContent).toContain("Work Agent: Unknown")
+    expect(s2.textContent).toContain("Model: Unknown")
+  })
+
+  it("shows re-confirmation reason and safe config change summary above Confirm", () => {
+    const why =
+      "step 2 was approved on Dev's work config, and that config has changed since."
+    const summary = "Work Agent: Claude Code → Codex; Model: sonnet → gpt-5.4"
+    const p = plan({
+      steps: [
+        step(1, { state: "done", ready: true }),
+        crossTaskStep(2, {
+          ready: true,
+          confirmed: false,
+          depends_on: [1],
+          error: why,
+          work_change_summary: summary,
+          work_instructions: "PRIVATE_SYSTEM_PROMPT",
+        } as unknown as Partial<PlanStepView>),
+      ],
+      total: 2,
+    })
+    const { container } = draw(card(p))
+
+    const reasonEl = screen.getByText(why)
+    const summaryEl = screen.getByText(`Config change: ${summary}`)
+    const confirmBtn = container.querySelector(
+      "[data-pa-plan-act='confirm:2']"
+    )!
+    expect(reasonEl).toBeTruthy()
+    expect(summaryEl).toBeTruthy()
+    expect(confirmBtn).toBeTruthy()
+    expect(
+      reasonEl.compareDocumentPosition(confirmBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(
+      summaryEl.compareDocumentPosition(confirmBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(container.textContent).not.toContain("PRIVATE_SYSTEM_PROMPT")
+  })
+
+  it("opens the exact project work for same-name projects by project_id and work_task_id", () => {
+    const p = plan({
+      state: "running",
+      done: 0,
+      total: 2,
+      steps: [
+        crossTaskStep(1, {
+          project_id: 101,
+          project_name: "same-repo",
+          work_model: undefined,
+          state: "running",
+          ready: true,
+          dispatch_id: 501,
+          work_task_id: 11,
+        }),
+        crossTaskStep(2, {
+          project_id: 202,
+          project_name: "same-repo",
+          work_model: undefined,
+          state: "running",
+          ready: true,
+          dispatch_id: 502,
+          work_task_id: 22,
+        }),
+      ],
+    })
+    const { container } = draw(card(p))
+
+    const openButtons = Array.from(container.querySelectorAll("button")).filter(
+      (btn) => btn.textContent === "Open"
+    )
+    expect(openButtons).toHaveLength(2)
+
+    fireEvent.click(openButtons[0])
+    expect(usePersonalAgentUi.getState().workOpen).toBe(true)
+    expect(usePersonalAgentUi.getState().work).toMatchObject({
+      folderId: 101,
+      workTaskId: 11,
+      dispatchId: 501,
+    })
+
+    fireEvent.click(openButtons[1])
+    expect(usePersonalAgentUi.getState().workOpen).toBe(true)
+    expect(usePersonalAgentUi.getState().work).toMatchObject({
+      folderId: 202,
+      workTaskId: 22,
+      dispatchId: 502,
+    })
+  })
+
+  it("forwards plan.approval_version on start (Draft & Stopped) and step.approval_version on confirm (not work_snapshot_hash)", async () => {
+    const p = plan({
+      state: "draft",
+      done: 0,
+      total: 2,
+      approval_version: "plan-av-draft-v1",
+      steps: [
+        crossTaskStep(1, {
+          work_snapshot_hash: "hash-step-1",
+          approval_version: "step-av-1",
+          ready: true,
+          confirmed: false,
+        }),
+        step(2, {
+          target_kind: "bot",
+          target_name: "Reviewer",
+          mode: "chat",
+          agent_type: "claude_code",
+          work_model: "claude-sonnet-4",
+          work_snapshot_hash: "hash-step-2",
+          approval_version: "step-av-2",
+          ready: true,
+          confirmed: false,
+        }),
+      ],
+    })
+    const { container } = draw(card(p))
+
+    fireEvent.click(container.querySelector("[data-pa-plan-act='confirm:2']")!)
+    expect(api.personalAgentNoticeAct).toHaveBeenLastCalledWith(
+      9,
+      "confirm:2",
+      null,
+      undefined,
+      null,
+      "step-av-2"
+    )
+    await vi.waitFor(() => {
+      expect(
+        container
+          .querySelector("[data-pa-plan-act='start']")
+          ?.hasAttribute("disabled")
+      ).toBe(false)
+    })
+
+    fireEvent.click(container.querySelector("[data-pa-plan-act='start']")!)
+    expect(api.personalAgentNoticeAct).toHaveBeenLastCalledWith(
+      9,
+      "start",
+      null,
+      undefined,
+      null,
+      "plan-av-draft-v1"
+    )
+
+    cleanup()
+    const stoppedPlan = plan({
+      state: "stopped",
+      done: 0,
+      total: 1,
+      approval_version: "plan-av-stopped-v2",
+      steps: [
+        step(1, {
+          target_kind: "bot",
+          target_name: "Dev",
+          mode: "chat",
+          agent_type: "codex",
+          work_model: "gpt-5.4",
+          work_snapshot_hash: "hash-step-1",
+          approval_version: "step-av-1",
+          state: "stopped",
+          ready: true,
+          confirmed: true,
+        }),
+      ],
+    })
+    const stopped = draw(card(stoppedPlan))
+    fireEvent.click(
+      stopped.container.querySelector("[data-pa-plan-act='start']")!
+    )
+    expect(api.personalAgentNoticeAct).toHaveBeenLastCalledWith(
+      9,
+      "start",
+      null,
+      undefined,
+      null,
+      "plan-av-stopped-v2"
+    )
+  })
+
+  it("renders pinned base branch, short SHA, and dirty checkout warning when present", () => {
+    const p = plan({
+      state: "draft",
+      done: 0,
+      total: 2,
+      steps: [
+        crossTaskStep(1, {
+          base_branch: "main",
+          base_sha: "abcdef1234567890",
+          base_dirty: true,
+          ready: true,
+          confirmed: false,
+        }),
+        crossTaskStep(2, {
+          base_branch: "feature-x",
+          base_sha: "9876543210fedcba",
+          base_dirty: false,
+          ready: true,
+          confirmed: false,
+        }),
+      ],
+    })
+    const { container } = draw(card(p))
+
+    const s1 = container.querySelector("[data-pa-plan-step='1']")!
+    expect(s1.querySelector("[data-pa-plan-step-baseline]")?.textContent).toBe(
+      "Base: main @ abcdef1"
+    )
+    expect(s1.querySelector("[data-pa-plan-step-dirty]")?.textContent).toBe(
+      "Uncommitted changes in main checkout will not enter the new worktree"
+    )
+
+    const s2 = container.querySelector("[data-pa-plan-step='2']")!
+    expect(s2.querySelector("[data-pa-plan-step-baseline]")?.textContent).toBe(
+      "Base: feature-x @ 9876543"
+    )
+    expect(s2.querySelector("[data-pa-plan-step-dirty]")).toBeNull()
   })
 })

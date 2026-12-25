@@ -420,6 +420,10 @@ pub struct TaskEngine {
     /// `<db>.tasks.lock`. Its existence proves this process is the sole task
     /// engine on the DB — the precondition for the destructive boot reconcile.
     _engine_lock: std::fs::File,
+    /// Tests: stop `launch` cleanly right after `ensure_worktree` +
+    /// `config_effective`, before verifying or spawning any external CLI agent.
+    #[cfg(test)]
+    stop_after_worktree_for_test: std::sync::atomic::AtomicBool,
 }
 
 /// Build the engine and publish it to the process global. Fails closed like the
@@ -475,6 +479,8 @@ pub fn build_task_engine(
         folder_locks: Arc::new(Mutex::new(HashMap::new())),
         pump_locks: Arc::new(Mutex::new(HashMap::new())),
         _engine_lock: engine_lock,
+        #[cfg(test)]
+        stop_after_worktree_for_test: std::sync::atomic::AtomicBool::new(false),
     });
     let _ = ENGINE.set(engine.clone());
     Some(engine)
@@ -512,6 +518,34 @@ fn test_engine_full(
     forge: Arc<dyn ForgeDeliveryApi>,
     emitter: EventEmitter,
 ) -> Arc<TaskEngine> {
+    test_engine_full_in(db, forge, emitter, std::env::temp_dir(), false)
+}
+
+/// Build an isolated test task engine rooted at `data_dir` that stops each
+/// launch cleanly right after creating and attaching the real git worktree
+/// (never verifying or spawning an external CLI agent).
+#[cfg(test)]
+pub(crate) fn test_engine_worktree_only(
+    db: AppDatabase,
+    data_dir: PathBuf,
+) -> Arc<TaskEngine> {
+    test_engine_full_in(
+        db,
+        Arc::new(crate::forge::deliver::ForgeDelivery),
+        EventEmitter::Noop,
+        data_dir,
+        true,
+    )
+}
+
+#[cfg(test)]
+fn test_engine_full_in(
+    db: AppDatabase,
+    forge: Arc<dyn ForgeDeliveryApi>,
+    emitter: EventEmitter,
+    data_dir: PathBuf,
+    stop_after_worktree: bool,
+) -> Arc<TaskEngine> {
     Arc::new(TaskEngine {
         db,
         manager: ConnectionManager::new(),
@@ -520,7 +554,7 @@ fn test_engine_full(
         // An anonymous temp file, not a handle on `data_dir`: opening a
         // DIRECTORY as a File succeeds on Unix but fails on Windows.
         _engine_lock: tempfile::tempfile().expect("temp file"),
-        data_dir: std::env::temp_dir(),
+        data_dir,
         index: Arc::new(Mutex::new(HashMap::new())),
         awaiting: Arc::new(Mutex::new(HashMap::new())),
         delegation_parents: Arc::new(Mutex::new(HashMap::new())),
@@ -545,6 +579,7 @@ fn test_engine_full(
         task_locks: Arc::new(Mutex::new(HashMap::new())),
         folder_locks: Arc::new(Mutex::new(HashMap::new())),
         pump_locks: Arc::new(Mutex::new(HashMap::new())),
+        stop_after_worktree_for_test: std::sync::atomic::AtomicBool::new(stop_after_worktree),
     })
 }
 
@@ -1663,6 +1698,14 @@ impl TaskEngine {
         // client can group the conversation (idempotent re-broadcast).
         if let Ok(detail) = get_folder_core(&self.db, wt.folder_id).await {
             emit_folder_upsert(&self.emitter, detail);
+        }
+
+        #[cfg(test)]
+        if self
+            .stop_after_worktree_for_test
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
         }
 
         // Resume the previous session for retry/return/merge when we have one
@@ -4139,6 +4182,76 @@ impl TaskEngine {
                 self.pump_folder(task.folder_id).await;
             }
         }
+    }
+
+    /// Tests: walk a worktree-only task sitting in `Preparing` through the real
+    /// `Preparing -> Running -> Review` state-machine transitions (`mark_running`
+    /// followed by `settle_generation`), computing real git diff stats from the
+    /// on-disk worktree and recording real `status_changed` / `diff_stat` events.
+    #[cfg(test)]
+    pub(crate) async fn finish_worktree_turn_for_test(
+        self: &Arc<Self>,
+        task_id: i32,
+        summary: &str,
+    ) -> Result<(), String> {
+        let task = work_task_service::get_model(&self.db.conn, task_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if task.status != WorkTaskStatus::Preparing {
+            return Err(format!(
+                "expected work_task #{task_id} in Preparing, got {:?}",
+                task.status
+            ));
+        }
+        let wt_folder_id = task
+            .worktree_folder_id
+            .ok_or_else(|| format!("work_task #{task_id} has no worktree_folder_id"))?;
+        let run_seq = task.run_seq;
+        let conversation_id = match task.conversation_id {
+            Some(id) => id,
+            None => {
+                let cfg: WorkTaskConfig = serde_json::from_str(&task.config).unwrap_or_default();
+                let agent_type = cfg
+                    .agent_type
+                    .as_deref()
+                    .and_then(|s| parse_agent_type(s).ok())
+                    .unwrap_or(AgentType::ClaudeCode);
+                create_conversation_core(
+                    &self.db.conn,
+                    wt_folder_id,
+                    agent_type,
+                    Some(conversation_title_for_task(&task.title)),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+            }
+        };
+        let conn_id = format!("test-worktree-turn-{task_id}-{run_seq}");
+        let marked = work_task_service::mark_running(
+            &self.db.conn,
+            task_id,
+            run_seq,
+            conversation_id,
+            &conn_id,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if !marked {
+            return Err(format!(
+                "mark_running CAS failed for work_task #{task_id} (run_seq={run_seq})"
+            ));
+        }
+        self.emit_upsert(task_id);
+        self.settle_generation(
+            task_id,
+            run_seq,
+            "end_turn",
+            Some(summary.to_string()),
+            None,
+            false,
+        )
+        .await;
+        Ok(())
     }
 
     /// Track an outstanding blocking request and flip running ⇄ awaiting_input
@@ -8060,6 +8173,15 @@ fn auto_merge_candidate(
     // back would leave the pull request open on work that is already in the
     // base. Their explicit merge click is unaffected, as above.
     if task.delivery.is_some() {
+        return false;
+    }
+    // Tasks whose approval explicitly withheld unattended auto-merge (e.g.
+    // plan-step dispatches) stay in review for the owner's explicit merge.
+    if serde_json::from_str::<WorkTaskConfig>(&task.config)
+        .ok()
+        .and_then(|c| c.allow_auto_merge)
+        == Some(false)
+    {
         return false;
     }
     if task.last_error.is_some() {

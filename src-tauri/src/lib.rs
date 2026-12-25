@@ -756,6 +756,7 @@ mod tauri_app {
             .manage(crate::browser::open_request::OpenRequests::new())
             .manage(crate::browser::policy::BrowserPolicy::load())
             .manage(TerminalManager::new())
+            .manage(crate::commands::dev_workbench::terminal::TaskTerminals::default())
             .manage(ChatChannelManager::new())
             .manage(windows::SettingsWindowState::new())
             .manage(windows::CommitWindowState::new())
@@ -2664,6 +2665,49 @@ mod tauri_app {
                 web::get_web_service_config,
                 web::update_web_service_config,
                 web::probe_web_service_port,
+                crate::commands::project_team::project_team_templates,
+                crate::commands::project_team::project_team_get,
+                crate::commands::project_team::project_team_list,
+                crate::commands::project_team::project_team_enable,
+                crate::commands::project_team::project_team_swap_lead,
+                crate::commands::project_team::project_team_member_upsert,
+                crate::commands::project_team::project_team_member_set_enabled,
+                crate::commands::project_team::project_team_member_delete,
+                crate::commands::project_team::project_team_preview_upgrade,
+                crate::commands::project_team::project_team_confirm_path_change,
+                crate::commands::project_team::project_handoff_upsert,
+                crate::commands::project_team::project_handoff_list,
+                crate::commands::project_team::project_handoff_accept_draft,
+                crate::commands::project_team::plan_step_subsession_start,
+                crate::commands::project_team::plan_step_subsession_finish,
+                crate::commands::project_team::plan_step_subsession_list,
+                crate::commands::model_policy::model_policy_overview,
+                crate::commands::model_policy::model_policy_upsert,
+                crate::commands::model_policy::model_policy_delete,
+                crate::commands::model_policy::model_policy_resolve_effective,
+                crate::commands::dev_workbench::dev_workbench_home,
+                crate::commands::dev_workbench::dev_workbench_project,
+                crate::commands::dev_workbench::terminal::dev_workbench_terminal_get,
+                crate::commands::dev_workbench::terminal::dev_workbench_terminal_create,
+                crate::commands::dev_workbench::terminal::dev_workbench_terminal_stop,
+                crate::commands::dev_workbench::terminal::dev_workbench_open_ghostty,
+                crate::commands::experience::experience_list,
+                crate::commands::knowledge_backup::knowledge_backup_export,
+                crate::commands::knowledge_backup::knowledge_backup_preview,
+                crate::commands::knowledge_backup::knowledge_backup_import,
+                crate::commands::remote_access::remote_access_status,
+                crate::commands::remote_access::remote_access_validate,
+                crate::commands::remote_access::remote_access_save_config,
+                crate::commands::remote_access::remote_access_revoke_auth,
+                crate::commands::remote_access::remote_access_mobile_capabilities,
+                crate::commands::experience::experience_create_candidate,
+                crate::commands::experience::experience_confirm,
+                crate::commands::experience::experience_reject,
+                crate::commands::experience::experience_edit,
+                crate::commands::experience::experience_revoke,
+                crate::commands::experience::experience_delete,
+                crate::commands::experience::experience_recall_preview,
+                crate::commands::experience::experience_task_used,
             ])
             .build(context)
             .expect("error while building tauri application")

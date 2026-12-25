@@ -731,6 +731,18 @@ impl PersonalAgentEngine {
         text: Option<String>,
         seen: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<TimelineRow, super::refusal::Refusal> {
+        self.act_on_notice_seen_with_approval_version(notice_id, action, text, seen, None)
+            .await
+    }
+
+    pub async fn act_on_notice_seen_with_approval_version(
+        self: &Arc<Self>,
+        notice_id: i32,
+        action: &str,
+        text: Option<String>,
+        seen: Option<chrono::DateTime<chrono::Utc>>,
+        expect_approval_version: Option<String>,
+    ) -> Result<TimelineRow, super::refusal::Refusal> {
         if action != "mute" {
             let notice = svc::get_notice_of(&self.db.conn, self.bot().await, notice_id)
                 .await
@@ -739,7 +751,27 @@ impl PersonalAgentEngine {
                 return self.act_on_reminder(&n, action, text, seen).await;
             }
         }
-        Ok(self.act_on_notice_with(notice_id, action, text).await?)
+        Ok(self
+            .act_on_notice_with_approval_version(notice_id, action, text, expect_approval_version)
+            .await?)
+    }
+
+    pub async fn act_on_notice_seen_with_snapshot(
+        self: &Arc<Self>,
+        notice_id: i32,
+        action: &str,
+        text: Option<String>,
+        seen: Option<chrono::DateTime<chrono::Utc>>,
+        expect_snapshot: Option<String>,
+    ) -> Result<TimelineRow, super::refusal::Refusal> {
+        self.act_on_notice_seen_with_approval_version(
+            notice_id,
+            action,
+            text,
+            seen,
+            expect_snapshot,
+        )
+        .await
     }
 
     /// [`Self::act_on_notice`], with the owner's words some answers carry:
@@ -749,6 +781,28 @@ impl PersonalAgentEngine {
         notice_id: i32,
         action: &str,
         text: Option<String>,
+    ) -> Result<TimelineRow, String> {
+        self.act_on_notice_with_approval_version(notice_id, action, text, None)
+            .await
+    }
+
+    pub async fn act_on_notice_with_snapshot(
+        self: &Arc<Self>,
+        notice_id: i32,
+        action: &str,
+        text: Option<String>,
+        expect_snapshot: Option<String>,
+    ) -> Result<TimelineRow, String> {
+        self.act_on_notice_with_approval_version(notice_id, action, text, expect_snapshot)
+            .await
+    }
+
+    pub async fn act_on_notice_with_approval_version(
+        self: &Arc<Self>,
+        notice_id: i32,
+        action: &str,
+        text: Option<String>,
+        expect_approval_version: Option<String>,
     ) -> Result<TimelineRow, String> {
         // Only its own cards: one of another assistant's is not here.
         let notice = svc::get_notice_of(&self.db.conn, self.bot().await, notice_id)
@@ -795,7 +849,9 @@ impl PersonalAgentEngine {
             NoticeKind::Memory => return self.act_on_memory(&notice, action).await,
             // A plan (7.6): start, stop, cancel, a step confirmed or
             // canceled, a change taken back.
-            NoticeKind::Plan => return Box::pin(self.act_on_plan(&notice, action)).await,
+            NoticeKind::Plan => {
+                return Box::pin(self.act_on_plan(&notice, action, expect_approval_version)).await
+            }
             // An assistant's nightly tidy-up (7.7), and its process skills
             // (7.8).
             NoticeKind::Tidy => return Box::pin(self.act_on_tidy(&notice, action)).await,

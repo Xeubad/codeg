@@ -45,7 +45,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::dispatch::{
-    cut, work_fingerprint, DispatchAuth, DispatchRequest, MAX_PROMPT_CHARS, MAX_TITLE_CHARS,
+    cut, work_change_summary, work_display_of_fingerprint, work_fingerprint, work_model_of_label,
+    work_snapshot_hash, DispatchAuth, DispatchRequest, MAX_PROMPT_CHARS, MAX_TITLE_CHARS,
 };
 use crate::db::service::personal_agent_handoff_service::NewSource;
 use super::engine::{enum_str, PersonalAgentEngine};
@@ -366,6 +367,159 @@ pub fn needs_confirm(prefs: &Prefs, s: &NewStep) -> bool {
     }
 }
 
+/// Independent approval version covering a single step's full execution
+/// content and (for cross-assistant work steps) its execution config hash.
+pub fn step_approval_version(
+    s: &step_entity::Model,
+    work_config_hash: Option<&str>,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let is_cross_work = s.target_kind == TargetKind::Bot && s.mode.is_some();
+    let effective_hash = if is_cross_work {
+        let h = work_config_hash.map(str::trim).filter(|h| !h.is_empty())?;
+        Some(h)
+    } else {
+        None
+    };
+    let mut sorted_deps = s.deps();
+    sorted_deps.sort();
+    sorted_deps.dedup();
+    let payload = canonical(&json!({
+        "v": 1,
+        "seq": s.seq,
+        "title": s.title,
+        "target_kind": s.target_kind,
+        "target_id": s.target_id,
+        "mode": s.mode,
+        "project_id": s.project_id,
+        "deliverable": s.deliverable,
+        "prompt": s.prompt,
+        "done_when": s.done_when,
+        "depends_on": sorted_deps,
+        "work_config_hash": effective_hash,
+        "base_branch": s.base_branch,
+        "base_sha": s.base_sha,
+    }));
+    let digest = Sha256::digest(payload.to_string().as_bytes());
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Independent approval version covering a whole plan's title, goal, and
+/// every step's ordered approval version. Returns `None` if any step lacks a
+/// valid approval version.
+pub fn plan_approval_version(
+    p: &plan_entity::Model,
+    step_versions: &[(i32, Option<String>)],
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut ordered: BTreeMap<i32, Option<&str>> = BTreeMap::new();
+    for (seq, av) in step_versions {
+        ordered.insert(*seq, av.as_deref());
+    }
+    let mut steps_json = Vec::with_capacity(ordered.len());
+    for (seq, av) in ordered {
+        let av = av.map(str::trim).filter(|s| !s.is_empty())?;
+        steps_json.push(json!({
+            "seq": seq,
+            "approval_version": av,
+        }));
+    }
+    let payload = canonical(&json!({
+        "v": 1,
+        "plan_id": p.id,
+        "title": p.title,
+        "goal": p.goal,
+        "steps": steps_json,
+    }));
+    let digest = Sha256::digest(payload.to_string().as_bytes());
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn drift_reason(s: &step_entity::Model, bot_name: &str) -> String {
+    match s.work_snapshot.as_deref() {
+        None => format!(
+            "step {} has no recorded work config snapshot for {bot_name}: it was not started. \
+             Confirm it again to run it on the current one.",
+            s.seq
+        ),
+        Some(fp) if work_display_of_fingerprint(fp).is_none() => format!(
+            "step {} has an invalid or corrupted work config snapshot for {bot_name}: it was not \
+             started. Confirm it again to run it on the current one.",
+            s.seq
+        ),
+        Some(_) => format!(
+            "step {} was approved on {bot_name}'s work config, and that config has changed since: \
+             it was not started. Confirm it again to run it on the new one.",
+            s.seq
+        ),
+    }
+}
+
+/// Probe a project checkout's git baseline `(branch, head_sha, dirty)` with an
+/// isolated git environment and short timeout. Returns `None` for non-git
+/// directories, detached HEAD, repos with no commits, or probe timeout.
+pub async fn git_baseline_of_folder(path: &str) -> Option<(String, String, bool)> {
+    const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+    let git_cmd = |args: &[&str]| {
+        let mut cmd = crate::process::tokio_command("git");
+        cmd.args(args)
+            .current_dir(path)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_COMMON_DIR")
+            .kill_on_drop(true);
+        cmd
+    };
+    tokio::time::timeout(PROBE_TIMEOUT, async {
+        let branch_out = git_cmd(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .output()
+            .await
+            .ok()?;
+        if !branch_out.status.success() {
+            return None;
+        }
+        let branch = String::from_utf8_lossy(&branch_out.stdout)
+            .trim()
+            .to_string();
+        if branch.is_empty() {
+            return None;
+        }
+        let sha_out = git_cmd(&["rev-parse", "--verify", "--quiet", "HEAD"])
+            .output()
+            .await
+            .ok()?;
+        if !sha_out.status.success() {
+            return None;
+        }
+        let sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
+        if sha.is_empty() {
+            return None;
+        }
+        let status_out = git_cmd(&["status", "--porcelain"]).output().await.ok()?;
+        let dirty = status_out.status.success()
+            && !String::from_utf8_lossy(&status_out.stdout)
+                .trim()
+                .is_empty();
+        Some((branch, sha, dirty))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+enum BranchCheck {
+    Ok,
+    Drifted {
+        reason: String,
+        live_branch: Option<String>,
+        live_sha: Option<String>,
+        live_dirty: bool,
+    },
+}
+
 fn mode_of(m: &str) -> Option<DispatchMode> {
     match m {
         "task" => Some(DispatchMode::Task),
@@ -417,11 +571,25 @@ pub struct StepView {
     pub target_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<crate::models::AgentType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_change_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_snapshot_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_version: Option<String>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub face: Value,
     pub mode: Option<String>,
     pub project_id: Option<i32>,
     pub project_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub base_dirty: bool,
     pub deliverable: Option<String>,
     pub prompt: String,
     pub done_when: Option<String>,
@@ -466,6 +634,8 @@ pub struct PlanView {
     pub goal: Option<String>,
     pub state: PlanState,
     pub stuck_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_version: Option<String>,
     pub steps: Vec<StepView>,
     pub changes: Vec<ChangeView>,
     pub done: usize,
@@ -680,15 +850,61 @@ enum Outcome {
     Canceled(String),
 }
 
+/// Evidence of a dispatch's backing board task.
+#[derive(Debug, Clone)]
+enum TaskEvidence {
+    /// Not a `DispatchMode::Task` dispatch (`chat`, `session`).
+    NotApplicable,
+    /// `DispatchMode::Task` with no linked `work_task_id`.
+    Unbound,
+    /// `work_task_service::get_model` returned `DbError::NotFound` (missing or
+    /// soft-deleted).
+    Deleted,
+    /// `work_task_service::get_model` failed with a non-NotFound database
+    /// error.
+    ReadFailed(String),
+    /// Backing board task was read cleanly.
+    Found(Box<crate::db::entities::work_task::Model>),
+}
+
+impl TaskEvidence {
+    fn as_task(&self) -> Option<&crate::db::entities::work_task::Model> {
+        match self {
+            Self::Found(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
 /// What a dispatch's state means for its step: code work is done once it
 /// landed, a report or a conversation once it ended.
 fn dispatch_outcome(
     d: &dispatch_entity::Model,
-    task: Option<&crate::db::entities::work_task::Model>,
+    evidence: &TaskEvidence,
     pr: Option<&crate::models::personal_agent_overview::PrFacts>,
     retrying: bool,
 ) -> Outcome {
     let excerpt = d.result_excerpt.clone();
+    let missing_task_evidence = |evidence: &TaskEvidence| -> Outcome {
+        match evidence {
+            TaskEvidence::Unbound => Outcome::Failed(
+                "its board task is not bound; recheck task evidence before continuing".into(),
+            ),
+            TaskEvidence::ReadFailed(e) => Outcome::Failed(format!(
+                "could not read its board task ({e}); recheck task evidence before continuing"
+            )),
+            TaskEvidence::Deleted => Outcome::Failed(
+                "its board task was deleted; recheck task evidence before continuing".into(),
+            ),
+            TaskEvidence::NotApplicable => Outcome::Failed(
+                "its board task evidence is unavailable; recheck task evidence before continuing"
+                    .into(),
+            ),
+            TaskEvidence::Found(_) => unreachable!(),
+        }
+    };
+    let needs_task_evidence =
+        d.mode == DispatchMode::Task && d.deliverable.as_deref() != Some("report");
     match d.state {
         DispatchState::Queued | DispatchState::Running | DispatchState::WaitingInput => {
             Outcome::Running
@@ -710,40 +926,48 @@ fn dispatch_outcome(
         DispatchState::HandedOver => {
             Outcome::Canceled("the owner took its conversation over".into())
         }
-        DispatchState::Review => match task {
-            Some(t) if d.deliverable.as_deref() == Some("report") || t.files_changed == Some(0) => {
-                Outcome::Done(excerpt)
+        DispatchState::Review => {
+            if !needs_task_evidence {
+                return Outcome::Done(excerpt);
             }
-            // Kept in review after its delivery to a pull request: it lands
-            // through that pull request, whatever the board says.
-            Some(t) if super::watch::kept_on_pr(t) => {
-                match super::watch::with_pr(Ladder::PrOpen, pr) {
-                    Ladder::Merged => Outcome::Done(excerpt),
-                    Ladder::PrClosed => {
-                        Outcome::Failed("its pull request was closed without being merged".into())
+            match evidence {
+                TaskEvidence::Found(t) if t.files_changed == Some(0) => Outcome::Done(excerpt),
+                // Kept in review after its delivery to a pull request: it lands
+                // through that pull request, whatever the board says.
+                TaskEvidence::Found(t) if super::watch::kept_on_pr(t) => {
+                    match super::watch::with_pr(Ladder::PrOpen, pr) {
+                        Ladder::Merged => Outcome::Done(excerpt),
+                        Ladder::PrClosed => Outcome::Failed(
+                            "its pull request was closed without being merged".into(),
+                        ),
+                        _ => Outcome::Running,
                     }
-                    _ => Outcome::Running,
                 }
+                // Code work waits for its acceptance and its merge.
+                TaskEvidence::Found(_) => Outcome::Running,
+                other => missing_task_evidence(other),
             }
-            // Code work waits for its acceptance and its merge.
-            Some(_) => Outcome::Running,
-            None => Outcome::Done(excerpt),
-        },
-        DispatchState::Completed => match (d.mode, task) {
-            (DispatchMode::Task, Some(t)) => {
-                match super::watch::with_pr(super::ladder::task_ladder(t), pr) {
-                    Ladder::Merged | Ladder::Done => Outcome::Done(excerpt),
-                    Ladder::PrClosed => {
-                        Outcome::Failed("its pull request was closed without being merged".into())
+        }
+        DispatchState::Completed => {
+            if !needs_task_evidence {
+                return Outcome::Done(excerpt);
+            }
+            match evidence {
+                TaskEvidence::Found(t) => {
+                    match super::watch::with_pr(super::ladder::task_ladder(t), pr) {
+                        Ladder::Merged | Ladder::Done => Outcome::Done(excerpt),
+                        Ladder::PrClosed => Outcome::Failed(
+                            "its pull request was closed without being merged".into(),
+                        ),
+                        Ladder::Canceled => Outcome::Canceled("its task was canceled".into()),
+                        Ladder::Failed => Outcome::Failed("its task failed".into()),
+                        // A pull request waiting for its checks or its merge.
+                        _ => Outcome::Running,
                     }
-                    Ladder::Canceled => Outcome::Canceled("its task was canceled".into()),
-                    Ladder::Failed => Outcome::Failed("its task failed".into()),
-                    // A pull request waiting for its checks or its merge.
-                    _ => Outcome::Running,
                 }
+                other => missing_task_evidence(other),
             }
-            _ => Outcome::Done(excerpt),
-        },
+        }
     }
 }
 
@@ -888,6 +1112,22 @@ impl PersonalAgentEngine {
                         &self.snapshot_of_bot(&b).await.map_err(at)?,
                     )),
                 };
+                let (base_branch, base_sha, base_dirty) = if dmode == DispatchMode::Task {
+                    let keep_baseline = base_bot.filter(|o| {
+                        o.mode.as_deref() == Some("task")
+                            && o.project_id == project_id
+                            && o.base_branch.is_some()
+                    });
+                    match keep_baseline {
+                        Some(o) => (o.base_branch.clone(), o.base_sha.clone(), o.base_dirty),
+                        None => match self.git_baseline_of_project(project_id).await {
+                            Some((br, sha, dirty)) => (Some(br), Some(sha), dirty),
+                            None => (None, None, false),
+                        },
+                    }
+                } else {
+                    (None, None, false)
+                };
                 NewStep {
                     seq,
                     title,
@@ -902,6 +1142,9 @@ impl PersonalAgentEngine {
                     depends_on,
                     confirmed: true,
                     work_snapshot,
+                    base_branch,
+                    base_sha,
+                    base_dirty,
                 }
             } else {
                 if matches!(a.project_id, Some(Some(_))) || a.deliverable.is_some() {
@@ -926,6 +1169,9 @@ impl PersonalAgentEngine {
                     depends_on,
                     confirmed: true,
                     work_snapshot: None,
+                    base_branch: None,
+                    base_sha: None,
+                    base_dirty: false,
                 }
             }
         } else {
@@ -967,6 +1213,22 @@ impl PersonalAgentEngine {
                 };
                 self.validate_dispatch(&req).await.map_err(at)?;
                 let own = self.agent_row().await;
+                let (base_branch, base_sha, base_dirty) = if dmode == DispatchMode::Task {
+                    let keep_baseline = keep.filter(|o| {
+                        o.mode.as_deref() == Some("task")
+                            && o.project_id == project_id
+                            && o.base_branch.is_some()
+                    });
+                    match keep_baseline {
+                        Some(o) => (o.base_branch.clone(), o.base_sha.clone(), o.base_dirty),
+                        None => match self.git_baseline_of_project(project_id).await {
+                            Some((br, sha, dirty)) => (Some(br), Some(sha), dirty),
+                            None => (None, None, false),
+                        },
+                    }
+                } else {
+                    (None, None, false)
+                };
                 NewStep {
                     seq,
                     title,
@@ -981,6 +1243,9 @@ impl PersonalAgentEngine {
                     depends_on,
                     confirmed: true,
                     work_snapshot: None,
+                    base_branch,
+                    base_sha,
+                    base_dirty,
                 }
             }
         };
@@ -1329,7 +1594,6 @@ impl PersonalAgentEngine {
         };
         let steps = psvc::steps_of(&self.db.conn, id).await.unwrap_or_default();
         let prefs = self.prefs().await;
-        let started = p.state != PlanState::Draft;
         let mut items: Vec<ChangeItem> = Vec::new();
         let mut undo: Vec<Undo> = Vec::new();
         let title = text_of(args, "title").map(|t| cut(&t, MAX_TITLE_CHARS));
@@ -1410,13 +1674,10 @@ impl PersonalAgentEngine {
                         continue;
                     }
                     let base = NewStep::of(old);
-                    let mut new = match self.resolve_step(&a, seq, Some(&base), &prefs).await {
+                    let new = match self.resolve_step(&a, seq, Some(&base), &prefs).await {
                         Ok(s) => s,
                         Err(e) => return ToolOutcome::refused(e),
                     };
-                    if !started {
-                        new.confirmed = true;
-                    }
                     let fields = fields_changed(&base, &new);
                     // A failed or canceled step changed (or retried) is
                     // handed out again.
@@ -1462,13 +1723,10 @@ impl PersonalAgentEngine {
                     }
                     let seq = next_seq;
                     next_seq += 1;
-                    let mut new = match self.resolve_step(&a, seq, None, &prefs).await {
+                    let new = match self.resolve_step(&a, seq, None, &prefs).await {
                         Ok(s) => s,
                         Err(e) => return ToolOutcome::refused(e),
                     };
-                    if !started {
-                        new.confirmed = true;
-                    }
                     undo.push(Undo {
                         seq,
                         before: None,
@@ -1587,8 +1845,11 @@ impl PersonalAgentEngine {
                         write: StepWrite {
                             content: Some(content.clone()),
                             state: Some(*state),
+                            dispatch_id: reopened.then_some(None),
+                            message_id: reopened.then_some(None),
                             error: reopened.then_some(None),
                             result: reopened.then_some(None),
+                            started_at: reopened.then_some(None),
                             ended_at: reopened.then_some(None),
                             ..Default::default()
                         },
@@ -1643,6 +1904,7 @@ impl PersonalAgentEngine {
         }
         drop(_one);
         self.advance_plan(id).await;
+        self.refresh_plan_card(id).await;
         let view = self.plan_view(id).await;
         let lines: Vec<String> = items.iter().map(item_text).collect();
         ToolOutcome::ok(
@@ -1758,7 +2020,7 @@ impl PersonalAgentEngine {
     }
 
     /// A plan as its card shows it.
-    pub(super) async fn plan_view(&self, plan_id: i32) -> Option<PlanView> {
+    pub(crate) async fn plan_view(&self, plan_id: i32) -> Option<PlanView> {
         let p = psvc::get(&self.db.conn, plan_id).await.ok().flatten()?;
         let steps = psvc::steps_of(&self.db.conn, plan_id)
             .await
@@ -1772,6 +2034,11 @@ impl PersonalAgentEngine {
         for s in &steps {
             views.push(self.step_view(s, &done).await);
         }
+        let step_versions: Vec<(i32, Option<String>)> = views
+            .iter()
+            .map(|sv| (sv.seq, sv.approval_version.clone()))
+            .collect();
+        let approval_version = plan_approval_version(&p, &step_versions);
         let changes = changes_of(&p);
         let change_views = changes
             .iter()
@@ -1793,6 +2060,7 @@ impl PersonalAgentEngine {
             goal: p.goal.clone(),
             state: p.state,
             stuck_reason: p.stuck_reason.clone(),
+            approval_version,
             done: done.len(),
             total: steps.len(),
             steps: views,
@@ -1805,16 +2073,51 @@ impl PersonalAgentEngine {
 
     async fn step_view(&self, s: &step_entity::Model, done: &BTreeSet<i32>) -> StepView {
         let deps = s.deps();
-        let (mut agent_type, mut face) = (None, Value::Null);
-        if let Ok(Some(b)) = svc::get_bot_any(&self.db.conn, s.target_id).await {
-            face = super::messages::bot_face(&b);
-            // Which agent runs it is known before it goes out when another
-            // assistant's configured work carries the step.
-            if s.target_kind == TargetKind::Bot && s.mode.is_some() {
-                agent_type = super::dispatch::usable_work(&self.db, &b)
+        let (mut agent_type, mut work_model, mut work_change_summary_val, mut work_snapshot_hash_val, mut face) =
+            (None, None, None, None, Value::Null);
+        let target_bot = svc::get_bot_any(&self.db.conn, s.target_id)
+            .await
+            .ok()
+            .flatten();
+        if let Some(b) = target_bot.as_ref() {
+            face = super::messages::bot_face(b);
+        }
+        if s.dispatch_id.is_none() && s.target_kind == TargetKind::Bot && s.mode.is_some() {
+            let live_fp = match target_bot.as_ref().filter(|b| b.deleted_at.is_none()) {
+                Some(b) => self
+                    .snapshot_of_bot(b)
                     .await
-                    .map(|w| w.agent_type);
+                    .ok()
+                    .map(|w| work_fingerprint(&w)),
+                None => None,
+            };
+            let bound = s.work_snapshot.as_deref();
+            if !s.confirmed && s.error.is_some() {
+                // Step was bounced back for re-confirmation: show the live
+                // candidate config and safe diff summary (never leaking raw
+                // config or instructions). If live config is unreadable, leave
+                // fields None so UI shows Unknown and cannot confirm blindly.
+                if let Some(live) = live_fp.as_deref() {
+                    if let Some(meta) = work_display_of_fingerprint(live) {
+                        agent_type = Some(meta.agent_type);
+                        work_model = meta.work_model;
+                        work_snapshot_hash_val = Some(work_snapshot_hash(live));
+                    }
+                    work_change_summary_val = bound.and_then(|old| work_change_summary(old, live));
+                }
+            } else if let Some(bound_fp) = bound {
+                // Show the bound snapshot config (never silently substituting
+                // drifted live config before the bounce/re-confirm flow).
+                // Corrupt snapshots leave display fields and hash None.
+                if let Some(meta) = work_display_of_fingerprint(bound_fp) {
+                    agent_type = Some(meta.agent_type);
+                    work_model = meta.work_model;
+                    work_snapshot_hash_val = Some(work_snapshot_hash(bound_fp));
+                }
             }
+            // Legacy missing-snapshot rows (`bound == None` and not yet bounced)
+            // intentionally keep `agent_type = None`, `work_model = None`,
+            // `work_snapshot_hash = None` so historical values are never faked.
         }
         let project_name = match s.project_id {
             Some(id) => crate::db::service::folder_service::get_folder_by_id(&self.db.conn, id)
@@ -1824,6 +2127,13 @@ impl PersonalAgentEngine {
                 .map(|f| f.alias.clone().unwrap_or(f.name)),
             None => None,
         };
+        let initial_approval_version = if s.dispatch_id.is_some() {
+            None
+        } else if s.target_kind == TargetKind::Bot && s.mode.is_some() {
+            step_approval_version(s, work_snapshot_hash_val.as_deref())
+        } else {
+            step_approval_version(s, None)
+        };
         let mut view = StepView {
             seq: s.seq,
             title: s.title.clone(),
@@ -1831,10 +2141,17 @@ impl PersonalAgentEngine {
             target_id: s.target_id,
             target_name: s.target_name.clone(),
             agent_type,
+            work_model,
+            work_change_summary: work_change_summary_val,
+            work_snapshot_hash: work_snapshot_hash_val,
+            approval_version: initial_approval_version,
             face,
             mode: s.mode.clone(),
             project_id: s.project_id,
             project_name,
+            base_branch: s.base_branch.clone(),
+            base_sha: s.base_sha.clone(),
+            base_dirty: s.base_dirty,
             deliverable: s.deliverable.clone(),
             prompt: s.prompt.clone(),
             done_when: s.done_when.clone(),
@@ -1855,17 +2172,24 @@ impl PersonalAgentEngine {
         };
         if let Some(did) = s.dispatch_id {
             if let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, did).await {
-                let task = self.task_of(&d).await;
-                let pr = self.pr_facts_of(task.as_ref()).await;
+                let evidence = self.task_evidence(&d).await;
+                let task = evidence.as_task();
+                let pr = self.pr_facts_of(task).await;
                 view.ladder = Some(super::watch::with_pr(
-                    super::ladder::ladder_of(&d, task.as_ref()),
+                    super::ladder::ladder_of(&d, task),
                     pr.as_ref(),
                 ));
                 view.work_task_id = d.work_task_id;
                 view.conversation_id = d.conversation_id;
-                // The agent the step's work ran on: what its conversation
-                // opens with (an agent, never an executor config's name).
-                view.agent_type = Some(super::dispatch::work_of(&d).agent_type);
+                // The agent and model the step's work ran on (frozen snapshot).
+                if let Some(work) = super::dispatch::try_work_of(&d) {
+                    view.agent_type = Some(work.agent_type);
+                    view.work_model = work_model_of_label(work.label_snapshot.as_ref());
+                    if s.target_kind == TargetKind::Bot && s.mode.is_some() {
+                        let h = work_snapshot_hash(&work_fingerprint(&work));
+                        view.approval_version = step_approval_version(s, Some(&h));
+                    }
+                }
                 if let Some(cid) = d.conversation_id {
                     view.conversation_folder_id =
                         crate::db::service::conversation_service::get_by_id(&self.db.conn, cid)
@@ -1874,21 +2198,24 @@ impl PersonalAgentEngine {
                             .map(|c| c.folder_id);
                 }
             }
+            if !(s.target_kind == TargetKind::Bot && s.mode.is_some()) {
+                view.approval_version = step_approval_version(s, None);
+            }
         }
         view
     }
 
-    async fn task_of(
-        &self,
-        d: &dispatch_entity::Model,
-    ) -> Option<crate::db::entities::work_task::Model> {
-        match (d.mode, d.work_task_id) {
-            (DispatchMode::Task, Some(tid)) => {
-                crate::db::service::work_task_service::get_model(&self.db.conn, tid)
-                    .await
-                    .ok()
-            }
-            _ => None,
+    async fn task_evidence(&self, d: &dispatch_entity::Model) -> TaskEvidence {
+        if d.mode != DispatchMode::Task {
+            return TaskEvidence::NotApplicable;
+        }
+        let Some(tid) = d.work_task_id else {
+            return TaskEvidence::Unbound;
+        };
+        match crate::db::service::work_task_service::get_model(&self.db.conn, tid).await {
+            Ok(t) => TaskEvidence::Found(Box::new(t)),
+            Err(crate::db::error::DbError::NotFound(_)) => TaskEvidence::Deleted,
+            Err(e) => TaskEvidence::ReadFailed(e.to_string()),
         }
     }
 
@@ -2077,13 +2404,43 @@ impl PersonalAgentEngine {
         })
     }
 
+    fn advance_plan_with_guard(
+        self: &Arc<Self>,
+        plan_id: i32,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        let engine = self.clone();
+        Box::pin(async move {
+            let _ = tokio::spawn(async move {
+                engine.advance_plan_locked(plan_id, guard).await;
+            })
+            .await;
+        })
+    }
+
     async fn advance_plan_now(self: &Arc<Self>, plan_id: i32) {
-        let _one = self.plan_lock.lock().await;
+        let guard = self.plan_lock.clone().lock_owned().await;
+        self.advance_plan_locked(plan_id, guard).await;
+    }
+
+    async fn advance_plan_locked(
+        self: &Arc<Self>,
+        plan_id: i32,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        let changed = self.advance_plan_body(plan_id).await;
+        drop(guard);
+        if changed {
+            self.refresh_plan_card(plan_id).await;
+        }
+    }
+
+    async fn advance_plan_body(self: &Arc<Self>, plan_id: i32) -> bool {
         let Ok(Some(p)) = psvc::get(&self.db.conn, plan_id).await else {
-            return;
+            return false;
         };
         if p.bot_id != self.bot().await || !p.state.is_live() || p.state == PlanState::Draft {
-            return;
+            return false;
         }
         let mut changed = false;
         // What the steps under way came to — and the failed or canceled ones
@@ -2108,7 +2465,7 @@ impl PersonalAgentEngine {
         }
         // The steps now free, while it runs.
         let Ok(Some(p)) = psvc::get(&self.db.conn, plan_id).await else {
-            return;
+            return changed;
         };
         if matches!(p.state, PlanState::Running | PlanState::Stuck) {
             let steps = psvc::steps_of(&self.db.conn, plan_id)
@@ -2129,9 +2486,7 @@ impl PersonalAgentEngine {
             }
         }
         changed |= self.settle_plan(plan_id).await;
-        if changed {
-            self.refresh_plan_card(plan_id).await;
-        }
+        changed
     }
 
     /// What a running step's work came to.
@@ -2142,14 +2497,14 @@ impl PersonalAgentEngine {
             let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, did).await else {
                 return Outcome::Failed("its work is gone".to_string());
             };
-            let task = self.task_of(&d).await;
-            let pr = self.pr_facts_of(task.as_ref()).await;
+            let evidence = self.task_evidence(&d).await;
+            let pr = self.pr_facts_of(evidence.as_task()).await;
             let retrying = d.state == DispatchState::Interrupted
                 && matches!(
                     self.retry_plan(&d).await,
                     super::retry::RetryPlan::Auto { .. }
                 );
-            return dispatch_outcome(&d, task.as_ref(), pr.as_ref(), retrying);
+            return dispatch_outcome(&d, &evidence, pr.as_ref(), retrying);
         }
         match s.target_kind {
             TargetKind::Own => Outcome::Unsent,
@@ -2359,6 +2714,37 @@ impl PersonalAgentEngine {
                     .as_deref()
                     .and_then(mode_of)
                     .unwrap_or(DispatchMode::Task);
+                if mode == DispatchMode::Task {
+                    if let BranchCheck::Drifted {
+                        reason,
+                        live_branch,
+                        live_sha,
+                        live_dirty,
+                    } = self.check_task_branch_drift(s).await
+                    {
+                        let mut content = NewStep::of(s);
+                        content.confirmed = false;
+                        content.base_branch = live_branch;
+                        content.base_sha = live_sha;
+                        content.base_dirty = live_dirty;
+                        let _ = psvc::update_step(
+                            &self.db.conn,
+                            s.id,
+                            Some(&[StepState::Running]),
+                            StepWrite {
+                                content: Some(content),
+                                state: Some(StepState::Pending),
+                                dispatch_id: Some(None),
+                                error: Some(Some(reason)),
+                                started_at: Some(None),
+                                ended_at: Some(None),
+                                ..Default::default()
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+                }
                 let req = DispatchRequest {
                     mode,
                     title: s.title.clone(),
@@ -2370,6 +2756,11 @@ impl PersonalAgentEngine {
                 match self.validate_dispatch(&req).await {
                     Ok(mut v) => {
                         v.lineage = lineage;
+                        if mode == DispatchMode::Task {
+                            v.base_branch = s.base_branch.clone();
+                            v.base_sha = s.base_sha.clone();
+                            v.allow_auto_merge = Some(false);
+                        }
                         self.record_dispatch(v, DispatchAuth::Op { op_id })
                             .await
                             .map(|made| (Some(made.dispatch.id), None))
@@ -2399,14 +2790,39 @@ impl PersonalAgentEngine {
                         match self.snapshot_of_bot(&b).await {
                             Ok(work) => {
                                 // It goes out on the config it was approved
-                                // with or not at all: one changed since goes
-                                // back to unconfirmed — the owner confirms it
-                                // again on the plan card, never the plan's own
-                                // assistant's word for it.
-                                if s.work_snapshot
-                                    .as_deref()
-                                    .is_some_and(|bound| bound != work_fingerprint(&work))
-                                {
+                                // with or not at all: one missing a snapshot
+                                // (e.g. upgraded legacy row) or changed since
+                                // goes back to unconfirmed — the owner
+                                // confirms it again on the plan card, never
+                                // the plan's own assistant's word for it.
+                                let live_fp = work_fingerprint(&work);
+                                let bounce_reason = match s.work_snapshot.as_deref() {
+                                    None => Some(format!(
+                                        "step {} has no recorded work config snapshot for {}: \
+                                         it was not started. Confirm it again to run it on the \
+                                         current one.",
+                                        s.seq,
+                                        display_name(&b)
+                                    )),
+                                    Some(bound) if work_display_of_fingerprint(bound).is_none() => {
+                                        Some(format!(
+                                            "step {} has an invalid or corrupted work config \
+                                             snapshot for {}: it was not started. Confirm it \
+                                             again to run it on the current one.",
+                                            s.seq,
+                                            display_name(&b)
+                                        ))
+                                    }
+                                    Some(bound) if bound != live_fp => Some(format!(
+                                        "step {} was approved on {}'s work config, and that \
+                                         config has changed since: it was not started. \
+                                         Confirm it again to run it on the new one.",
+                                        s.seq,
+                                        display_name(&b)
+                                    )),
+                                    Some(_) => None,
+                                };
+                                if let Some(reason) = bounce_reason {
                                     let _ = psvc::update_step(
                                         &self.db.conn,
                                         s.id,
@@ -2415,13 +2831,7 @@ impl PersonalAgentEngine {
                                             state: Some(StepState::Pending),
                                             confirmed: Some(false),
                                             dispatch_id: Some(None),
-                                            error: Some(Some(format!(
-                                                "step {} was approved on {}'s work config, and that \
-                                                 config has changed since: it was not started. \
-                                                 Confirm it again to run it on the new one.",
-                                                s.seq,
-                                                display_name(&b)
-                                            ))),
+                                            error: Some(Some(reason)),
                                             started_at: Some(None),
                                             ended_at: Some(None),
                                             ..Default::default()
@@ -2430,9 +2840,45 @@ impl PersonalAgentEngine {
                                     .await;
                                     return;
                                 }
+                                if mode == DispatchMode::Task {
+                                    if let BranchCheck::Drifted {
+                                        reason,
+                                        live_branch,
+                                        live_sha,
+                                        live_dirty,
+                                    } = self.check_task_branch_drift(s).await
+                                    {
+                                        let mut content = NewStep::of(s);
+                                        content.confirmed = false;
+                                        content.base_branch = live_branch;
+                                        content.base_sha = live_sha;
+                                        content.base_dirty = live_dirty;
+                                        let _ = psvc::update_step(
+                                            &self.db.conn,
+                                            s.id,
+                                            Some(&[StepState::Running]),
+                                            StepWrite {
+                                                content: Some(content),
+                                                state: Some(StepState::Pending),
+                                                dispatch_id: Some(None),
+                                                error: Some(Some(reason)),
+                                                started_at: Some(None),
+                                                ended_at: Some(None),
+                                                ..Default::default()
+                                            },
+                                        )
+                                        .await;
+                                        return;
+                                    }
+                                }
                                 match self.validate_dispatch(&req).await {
                                     Ok(mut v) => {
                                         v.lineage = lineage;
+                                        if mode == DispatchMode::Task {
+                                            v.base_branch = s.base_branch.clone();
+                                            v.base_sha = s.base_sha.clone();
+                                            v.allow_auto_merge = Some(false);
+                                        }
                                         self.record_dispatch_with(
                                             v,
                                             DispatchAuth::Op { op_id },
@@ -2821,44 +3267,50 @@ impl PersonalAgentEngine {
         p: &plan_entity::Model,
         by: &str,
     ) -> Result<(), String> {
-        let _one = self.plan_lock.lock().await;
-        let from: &[PlanState] = if p.state == PlanState::Draft {
-            &[PlanState::Draft]
-        } else {
-            &[PlanState::Running, PlanState::Stuck]
+        let (p, to) = {
+            let _one = self.plan_lock.lock().await;
+            let p = psvc::get(&self.db.conn, p.id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "this card's plan is gone".to_string())?;
+            let from: &[PlanState] = if p.state == PlanState::Draft {
+                &[PlanState::Draft]
+            } else {
+                &[PlanState::Running, PlanState::Stuck]
+            };
+            let to = if p.state == PlanState::Draft {
+                PlanState::Canceled
+            } else {
+                PlanState::Stopped
+            };
+            let moved = psvc::update(
+                &self.db.conn,
+                p.id,
+                Some(from),
+                PlanWrite {
+                    state: Some(to),
+                    stuck_reason: Some(None),
+                    ended_at: (to == PlanState::Canceled).then_some(Some(super::clock::now())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if moved.is_none() {
+                return Err(format!("plan #{} is {} already", p.id, enum_str(&p.state)));
+            }
+            let _ = psvc::move_steps(
+                &self.db.conn,
+                p.id,
+                &[StepState::Pending],
+                StepState::Stopped,
+            )
+            .await;
+            (p, to)
         };
-        let to = if p.state == PlanState::Draft {
-            PlanState::Canceled
-        } else {
-            PlanState::Stopped
-        };
-        let moved = psvc::update(
-            &self.db.conn,
-            p.id,
-            Some(from),
-            PlanWrite {
-                state: Some(to),
-                stuck_reason: Some(None),
-                ended_at: (to == PlanState::Canceled).then_some(Some(super::clock::now())),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        if moved.is_none() {
-            return Err(format!("plan #{} is {} already", p.id, enum_str(&p.state)));
-        }
-        let _ = psvc::move_steps(
-            &self.db.conn,
-            p.id,
-            &[StepState::Pending],
-            StepState::Stopped,
-        )
-        .await;
-        drop(_one);
         if by == "owner" {
             self.tell_brain_plan(
-                p,
+                &p,
                 &format!(
                     "The owner {} plan #{} \"{}\": no new step is handed out{}.",
                     if to == PlanState::Canceled {
@@ -2911,6 +3363,7 @@ impl PersonalAgentEngine {
         self: &Arc<Self>,
         notice: &notice_entity::Model,
         action: &str,
+        expect_approval_version: Option<String>,
     ) -> Result<TimelineRow, String> {
         let p = psvc::of_notice(&self.db.conn, notice.id)
             .await
@@ -2922,14 +3375,16 @@ impl PersonalAgentEngine {
         };
         // Boxed: each is a deep future (a step canceled stops its dispatch).
         match verb {
-            "start" => Box::pin(self.start_plan(&p)).await?,
+            "start" => {
+                Box::pin(self.start_plan(&p, expect_approval_version.as_deref())).await?
+            }
             "stop" => Box::pin(self.stop_plan(&p, "owner")).await?,
             "cancel" => Box::pin(self.end_plan(&p)).await?,
             "confirm" => {
                 let seq = arg
                     .and_then(|n| i32::try_from(n).ok())
                     .ok_or("which step?")?;
-                Box::pin(self.confirm_step(&p, seq)).await?
+                Box::pin(self.confirm_step(&p, seq, expect_approval_version.as_deref())).await?
             }
             "cancel_step" => {
                 let seq = arg
@@ -2956,60 +3411,244 @@ impl PersonalAgentEngine {
             .ok_or_else(|| "the card's row is missing".to_string())
     }
 
-    async fn start_plan(self: &Arc<Self>, p: &plan_entity::Model) -> Result<(), String> {
-        {
-            let _one = self.plan_lock.lock().await;
-            let from: &[PlanState] = match p.state {
-                PlanState::Draft => &[PlanState::Draft],
-                PlanState::Stopped => &[PlanState::Stopped],
-                s => return Err(format!("plan #{} is {} already", p.id, enum_str(&s))),
+    async fn bounce_drifted_cross_steps(
+        &self,
+        steps: &[step_entity::Model],
+        live_fps: &HashMap<i32, (String, String)>,
+    ) -> bool {
+        let mut had_drift = false;
+        for s in steps {
+            let Some((bot_name, live_fp)) = live_fps.get(&s.id) else {
+                continue;
             };
-            let now = super::clock::now();
-            let moved = psvc::update(
-                &self.db.conn,
-                p.id,
-                Some(from),
-                PlanWrite {
-                    state: Some(PlanState::Running),
-                    started_at: p.started_at.is_none().then_some(Some(now)),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-            if moved.is_none() {
-                return Err("this card was answered already".into());
-            }
-            let _ = psvc::move_steps(
-                &self.db.conn,
-                p.id,
-                &[StepState::Stopped],
-                StepState::Pending,
-            )
-            .await;
-            // Starting a plan they were shown confirms its steps.
-            if p.state == PlanState::Draft {
-                for s in psvc::steps_of(&self.db.conn, p.id)
-                    .await
-                    .unwrap_or_default()
-                {
-                    if !s.confirmed {
-                        let _ = psvc::update_step(
-                            &self.db.conn,
-                            s.id,
-                            None,
-                            StepWrite {
-                                confirmed: Some(true),
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                    }
-                }
+            if s.work_snapshot.as_deref() != Some(live_fp.as_str()) {
+                had_drift = true;
+                let reason = drift_reason(s, bot_name);
+                let _ = psvc::update_step(
+                    &self.db.conn,
+                    s.id,
+                    Some(&[StepState::Pending, StepState::Stopped]),
+                    StepWrite {
+                        confirmed: Some(false),
+                        error: Some(Some(reason)),
+                        ..Default::default()
+                    },
+                )
+                .await;
             }
         }
+        had_drift
+    }
+
+    async fn start_plan(
+        self: &Arc<Self>,
+        p_hint: &plan_entity::Model,
+        expect_approval_version: Option<&str>,
+    ) -> Result<(), String> {
+        let req_ver = expect_approval_version
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let guard = self.plan_lock.clone().lock_owned().await;
+        let p = psvc::get(&self.db.conn, p_hint.id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "this card's plan is gone".to_string())?;
+        let from: &[PlanState] = match p.state {
+            PlanState::Draft => &[PlanState::Draft],
+            PlanState::Stopped => &[PlanState::Stopped],
+            s => return Err(format!("plan #{} is {} already", p.id, enum_str(&s))),
+        };
+        let steps = psvc::steps_of(&self.db.conn, p.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let has_cross_work = steps
+            .iter()
+            .any(|s| s.target_kind == TargetKind::Bot && s.mode.is_some());
+
+        let mut live_fps: HashMap<i32, (String, String)> = HashMap::new();
+        let mut unreadable_errors: Vec<(i32, String)> = Vec::new();
+        let mut branch_drifts = Vec::new();
+        let mut step_versions: Vec<(i32, Option<String>)> = Vec::with_capacity(steps.len());
+
+        for s in &steps {
+            let is_cross_work = s.target_kind == TargetKind::Bot && s.mode.is_some();
+            let is_pending_or_stopped = matches!(s.state, StepState::Pending | StepState::Stopped);
+            if is_pending_or_stopped {
+                if let BranchCheck::Drifted {
+                    reason,
+                    live_branch,
+                    live_sha,
+                    live_dirty,
+                } = self.check_task_branch_drift(s).await
+                {
+                    branch_drifts.push((s, reason, live_branch, live_sha, live_dirty));
+                }
+            }
+            if is_cross_work && is_pending_or_stopped {
+                match self.live_cross_step_snapshot(s).await {
+                    Ok((bot_name, live_fp)) => {
+                        let h = work_snapshot_hash(&live_fp);
+                        step_versions.push((s.seq, step_approval_version(s, Some(&h))));
+                        live_fps.insert(s.id, (bot_name, live_fp));
+                    }
+                    Err(reason) => {
+                        unreadable_errors.push((s.id, reason));
+                        step_versions.push((s.seq, None));
+                    }
+                }
+            } else if is_cross_work {
+                let existing_hash = if let Some(did) = s.dispatch_id {
+                    let d = svc::get_dispatch(&self.db.conn, did)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    d.and_then(|d| super::dispatch::try_work_of(&d))
+                        .map(|w| work_snapshot_hash(&work_fingerprint(&w)))
+                } else {
+                    s.work_snapshot
+                        .as_deref()
+                        .filter(|fp| work_display_of_fingerprint(fp).is_some())
+                        .map(work_snapshot_hash)
+                };
+                step_versions.push((s.seq, step_approval_version(s, existing_hash.as_deref())));
+            } else {
+                step_versions.push((s.seq, step_approval_version(s, None)));
+            }
+        }
+
+        // Validate BEFORE transitioning p.state.
+        if !branch_drifts.is_empty() {
+            let first_err = branch_drifts[0].1.clone();
+            for (s, reason, live_branch, live_sha, live_dirty) in branch_drifts {
+                let mut content = NewStep::of(s);
+                content.confirmed = false;
+                content.base_branch = live_branch;
+                content.base_sha = live_sha;
+                content.base_dirty = live_dirty;
+                let _ = psvc::update_step(
+                    &self.db.conn,
+                    s.id,
+                    Some(&[StepState::Pending, StepState::Stopped]),
+                    StepWrite {
+                        content: Some(content),
+                        state: Some(StepState::Pending),
+                        error: Some(Some(reason)),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
+            let _ = self.bounce_drifted_cross_steps(&steps, &live_fps).await;
+            drop(guard);
+            self.refresh_plan_card(p.id).await;
+            return Err(first_err);
+        }
+
+        if !unreadable_errors.is_empty() {
+            for (step_id, reason) in &unreadable_errors {
+                let _ = psvc::update_step(
+                    &self.db.conn,
+                    *step_id,
+                    Some(&[StepState::Pending, StepState::Stopped]),
+                    StepWrite {
+                        confirmed: Some(false),
+                        error: Some(Some(reason.clone())),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
+            let _ = self.bounce_drifted_cross_steps(&steps, &live_fps).await;
+            let first_err = unreadable_errors[0].1.clone();
+            drop(guard);
+            self.refresh_plan_card(p.id).await;
+            return Err(first_err);
+        }
+
+        if has_cross_work && req_ver.is_none() {
+            let _ = self.bounce_drifted_cross_steps(&steps, &live_fps).await;
+            drop(guard);
+            self.refresh_plan_card(p.id).await;
+            return Err(
+                "approval version is required; refresh the plan card and confirm again".into(),
+            );
+        }
+
+        if let Some(req_ver) = req_ver {
+            let live_plan_av = plan_approval_version(&p, &step_versions);
+            if live_plan_av.as_deref() != Some(req_ver) {
+                let had_drift = self.bounce_drifted_cross_steps(&steps, &live_fps).await;
+                drop(guard);
+                self.refresh_plan_card(p.id).await;
+                return Err(if had_drift {
+                    "this plan's work config has changed since the card was viewed; refresh the \
+                     plan card and confirm again"
+                        .into()
+                } else {
+                    "this plan has changed since the card was viewed; refresh the plan card and \
+                     confirm again"
+                        .into()
+                });
+            }
+        }
+
+        // Validation passed: transition state, confirm steps, bind live work snapshots,
+        // and hold `guard` straight through `advance_plan_with_guard`.
+        let now = super::clock::now();
+        let moved = psvc::update(
+            &self.db.conn,
+            p.id,
+            Some(from),
+            PlanWrite {
+                state: Some(PlanState::Running),
+                started_at: p.started_at.is_none().then_some(Some(now)),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if moved.is_none() {
+            return Err("this card was answered already".into());
+        }
+        let _ = psvc::move_steps(
+            &self.db.conn,
+            p.id,
+            &[StepState::Stopped],
+            StepState::Pending,
+        )
+        .await;
+        for s in &steps {
+            if let Some((_, live_fp)) = live_fps.get(&s.id) {
+                let mut content = NewStep::of(s);
+                content.confirmed = true;
+                content.work_snapshot = Some(live_fp.clone());
+                let _ = psvc::update_step(
+                    &self.db.conn,
+                    s.id,
+                    Some(&[StepState::Pending]),
+                    StepWrite {
+                        content: Some(content),
+                        error: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            } else if p.state == PlanState::Draft && !s.confirmed {
+                let _ = psvc::update_step(
+                    &self.db.conn,
+                    s.id,
+                    Some(&[StepState::Pending]),
+                    StepWrite {
+                        confirmed: Some(true),
+                        error: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
+        }
+        self.advance_plan_with_guard(p.id, guard).await;
         self.tell_brain_plan(
-            p,
+            &p,
             &format!(
                 "The owner {} plan #{} \"{}\": codeg hands out its steps from now on.",
                 if p.state == PlanState::Draft {
@@ -3023,44 +3662,167 @@ impl PersonalAgentEngine {
             "started",
         )
         .await;
-        self.advance_plan(p.id).await;
         Ok(())
     }
 
+    async fn live_cross_step_snapshot(
+        &self,
+        s: &step_entity::Model,
+    ) -> Result<(String, String), String> {
+        let bot = match svc::get_bot_any(&self.db.conn, s.target_id).await {
+            Ok(Some(b)) if b.deleted_at.is_none() => b,
+            Ok(Some(b)) => {
+                return Err(format!(
+                    "step {} cannot verify {}'s work config (assistant was deleted): it was not \
+                     started.",
+                    s.seq,
+                    display_name(&b)
+                ));
+            }
+            Ok(None) => {
+                return Err(format!(
+                    "step {} cannot verify {}'s work config (work assistant is gone): it was not \
+                     started.",
+                    s.seq, s.target_name
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "step {} cannot verify {}'s work config (database read failed: {e}): it was \
+                     not started.",
+                    s.seq, s.target_name
+                ));
+            }
+        };
+        let bot_name = display_name(&bot);
+        let work = self.snapshot_of_bot(&bot).await.map_err(|e| {
+            format!(
+                "step {} cannot verify {bot_name}'s work config ({e}): it was not started. Fix \
+                 its settings and confirm it again.",
+                s.seq
+            )
+        })?;
+        Ok((bot_name, work_fingerprint(&work)))
+    }
+
+    async fn git_baseline_of_project(
+        &self,
+        project_id: Option<i32>,
+    ) -> Option<(String, String, bool)> {
+        #[cfg(test)]
+        if self
+            .folders_trusted_for_test
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        let id = project_id?;
+        let folder = crate::db::service::folder_service::get_folder_by_id(&self.db.conn, id)
+            .await
+            .ok()??;
+        git_baseline_of_folder(&folder.path).await
+    }
+
+    async fn check_task_branch_drift(&self, s: &step_entity::Model) -> BranchCheck {
+        if s.mode.as_deref() != Some("task") {
+            return BranchCheck::Ok;
+        }
+        let Some(approved_branch) = s
+            .base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+        else {
+            return BranchCheck::Ok;
+        };
+        match self.git_baseline_of_project(s.project_id).await {
+            Some((live_branch, live_sha, live_dirty)) if live_branch != approved_branch => {
+                let short_sha: String = live_sha.chars().take(7).collect();
+                BranchCheck::Drifted {
+                    reason: format!(
+                        "step {} was approved on branch `{approved_branch}`, but the project \
+                         checkout is now on `{live_branch}` ({short_sha}): it was not started. \
+                         Confirm it again to run on `{live_branch}`.",
+                        s.seq
+                    ),
+                    live_branch: Some(live_branch),
+                    live_sha: Some(live_sha),
+                    live_dirty,
+                }
+            }
+            Some(_) => BranchCheck::Ok,
+            None => {
+                #[cfg(test)]
+                if self
+                    .folders_trusted_for_test
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return BranchCheck::Ok;
+                }
+                BranchCheck::Drifted {
+                    reason: format!(
+                        "step {} was approved on branch `{approved_branch}`, but the project \
+                         checkout is no longer on a valid branch (detached HEAD or unavailable): \
+                         it was not started. Switch back to `{approved_branch}` or confirm again \
+                         once on a branch.",
+                        s.seq
+                    ),
+                    live_branch: None,
+                    live_sha: None,
+                    live_dirty: false,
+                }
+            }
+        }
+    }
+
     async fn end_plan(self: &Arc<Self>, p: &plan_entity::Model) -> Result<(), String> {
-        if p.state == PlanState::Draft {
-            return self.stop_plan(p, "owner").await;
+        let current = psvc::get(&self.db.conn, p.id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "this card's plan is gone".to_string())?;
+        if current.state == PlanState::Draft {
+            return self.stop_plan(&current, "owner").await;
         }
-        let _one = self.plan_lock.lock().await;
-        let moved = psvc::update(
-            &self.db.conn,
-            p.id,
-            Some(&[PlanState::Stopped, PlanState::Stuck]),
-            PlanWrite {
-                state: Some(PlanState::Canceled),
-                ended_at: Some(Some(super::clock::now())),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        if moved.is_none() {
-            return Err(format!(
-                "plan #{} is {}: stop it first",
+        let p = {
+            let _one = self.plan_lock.lock().await;
+            let p = psvc::get(&self.db.conn, p.id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "this card's plan is gone".to_string())?;
+            if p.state == PlanState::Draft {
+                drop(_one);
+                return self.stop_plan(&p, "owner").await;
+            }
+            let moved = psvc::update(
+                &self.db.conn,
                 p.id,
-                enum_str(&p.state)
-            ));
-        }
-        let _ = psvc::move_steps(
-            &self.db.conn,
-            p.id,
-            &[StepState::Pending],
-            StepState::Stopped,
-        )
-        .await;
-        drop(_one);
+                Some(&[PlanState::Stopped, PlanState::Stuck]),
+                PlanWrite {
+                    state: Some(PlanState::Canceled),
+                    ended_at: Some(Some(super::clock::now())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if moved.is_none() {
+                return Err(format!(
+                    "plan #{} is {}: stop it first",
+                    p.id,
+                    enum_str(&p.state)
+                ));
+            }
+            let _ = psvc::move_steps(
+                &self.db.conn,
+                p.id,
+                &[StepState::Pending],
+                StepState::Stopped,
+            )
+            .await;
+            p
+        };
         self.tell_brain_plan(
-            p,
+            &p,
             &format!(
                 "The owner ended plan #{} \"{}\": nothing more of it is handed out.",
                 p.id, p.title
@@ -3073,9 +3835,18 @@ impl PersonalAgentEngine {
 
     async fn confirm_step(
         self: &Arc<Self>,
-        p: &plan_entity::Model,
+        p_hint: &plan_entity::Model,
         seq: i32,
+        expect_approval_version: Option<&str>,
     ) -> Result<(), String> {
+        let req_ver = expect_approval_version
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let guard = self.plan_lock.clone().lock_owned().await;
+        let p = psvc::get(&self.db.conn, p_hint.id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "this card's plan is gone".to_string())?;
         let s = psvc::steps_of(&self.db.conn, p.id)
             .await
             .map_err(|e| e.to_string())?
@@ -3085,18 +3856,128 @@ impl PersonalAgentEngine {
         if s.confirmed {
             return Err("this step was confirmed already".into());
         }
-        // Their word is on what runs it as it stands now: a step another
-        // assistant's agent carries out takes that config afresh, so it is
-        // the current one they approved.
+        if !matches!(s.state, StepState::Pending | StepState::Stopped) {
+            return Err("this step moved meanwhile".into());
+        }
+        if let BranchCheck::Drifted {
+            reason,
+            live_branch,
+            live_sha,
+            live_dirty,
+        } = self.check_task_branch_drift(&s).await
+        {
+            let mut content = NewStep::of(&s);
+            content.confirmed = false;
+            content.base_branch = live_branch;
+            content.base_sha = live_sha;
+            content.base_dirty = live_dirty;
+            let _ = psvc::update_step(
+                &self.db.conn,
+                s.id,
+                Some(&[StepState::Pending, StepState::Stopped]),
+                StepWrite {
+                    content: Some(content),
+                    state: Some(StepState::Pending),
+                    error: Some(Some(reason.clone())),
+                    ..Default::default()
+                },
+            )
+            .await;
+            drop(guard);
+            self.refresh_plan_card(p.id).await;
+            return Err(reason);
+        }
         let mut content = NewStep::of(&s);
         content.confirmed = true;
         if s.target_kind == TargetKind::Bot && s.mode.is_some() {
-            if let Ok(Some(b)) = svc::get_bot_any(&self.db.conn, s.target_id).await {
-                if let Ok(work) = self.snapshot_of_bot(&b).await {
-                    content.work_snapshot = Some(work_fingerprint(&work));
+            let Some(req_ver) = req_ver else {
+                // Never fall back to server card: bounce any drifted/missing/corrupt step
+                // so the refreshed card shows candidate config, then reject.
+                if s.error.is_none() {
+                    if let Ok((bot_name, live_fp)) = self.live_cross_step_snapshot(&s).await {
+                        if s.work_snapshot.as_deref() != Some(live_fp.as_str()) {
+                            let reason = drift_reason(&s, &bot_name);
+                            let _ = psvc::update_step(
+                                &self.db.conn,
+                                s.id,
+                                Some(&[StepState::Pending, StepState::Stopped]),
+                                StepWrite {
+                                    confirmed: Some(false),
+                                    error: Some(Some(reason)),
+                                    ..Default::default()
+                                },
+                            )
+                            .await;
+                        }
+                    }
+                }
+                drop(guard);
+                self.refresh_plan_card(p.id).await;
+                return Err(
+                    "approval version is required; refresh the plan card and confirm again".into(),
+                );
+            };
+            match self.live_cross_step_snapshot(&s).await {
+                Ok((bot_name, live_fp)) => {
+                    let live_hash = work_snapshot_hash(&live_fp);
+                    let live_step_av = step_approval_version(&s, Some(&live_hash));
+                    if live_step_av.as_deref() != Some(req_ver) {
+                        let reason = if s.work_snapshot.as_deref() != Some(live_fp.as_str()) {
+                            drift_reason(&s, &bot_name)
+                        } else {
+                            format!(
+                                "step {} has changed since the card was viewed: it was not \
+                                 started. Refresh the plan card and confirm it again.",
+                                s.seq
+                            )
+                        };
+                        let _ = psvc::update_step(
+                            &self.db.conn,
+                            s.id,
+                            Some(&[StepState::Pending, StepState::Stopped]),
+                            StepWrite {
+                                confirmed: Some(false),
+                                error: Some(Some(reason.clone())),
+                                ..Default::default()
+                            },
+                        )
+                        .await;
+                        drop(guard);
+                        self.refresh_plan_card(p.id).await;
+                        return Err(reason);
+                    }
+                    content.work_snapshot = Some(live_fp);
+                }
+                Err(reason) => {
+                    let _ = psvc::update_step(
+                        &self.db.conn,
+                        s.id,
+                        Some(&[StepState::Pending, StepState::Stopped]),
+                        StepWrite {
+                            confirmed: Some(false),
+                            error: Some(Some(reason.clone())),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                    drop(guard);
+                    self.refresh_plan_card(p.id).await;
+                    return Err(reason);
                 }
             }
+        } else if let Some(req_ver) = req_ver {
+            let live_step_av = step_approval_version(&s, None);
+            if live_step_av.as_deref() != Some(req_ver) {
+                drop(guard);
+                self.refresh_plan_card(p.id).await;
+                return Err(format!(
+                    "step {} has changed since the card was viewed; refresh the plan card and \
+                     confirm it again",
+                    s.seq
+                ));
+            }
         }
+
         psvc::update_step(
             &self.db.conn,
             s.id,
@@ -3110,11 +3991,12 @@ impl PersonalAgentEngine {
         .await
         .map_err(|e| e.to_string())?
         .ok_or("this step moved meanwhile")?;
-        self.advance_plan(p.id).await;
+        self.advance_plan_with_guard(p.id, guard).await;
         Ok(())
     }
 
     async fn cancel_step(self: &Arc<Self>, p: &plan_entity::Model, seq: i32) -> Result<(), String> {
+        let guard = self.plan_lock.clone().lock_owned().await;
         let s = psvc::steps_of(&self.db.conn, p.id)
             .await
             .map_err(|e| e.to_string())?
@@ -3175,7 +4057,7 @@ impl PersonalAgentEngine {
             },
         )
         .await;
-        self.advance_plan(p.id).await;
+        self.advance_plan_with_guard(p.id, guard).await;
         Ok(())
     }
 
@@ -3236,18 +4118,21 @@ impl PersonalAgentEngine {
             if let Err(e) = check_order(&order) {
                 return Err(format!("taking it back would break the plan's order: {e}"));
             }
+            let prefs = self.prefs().await;
             for u in todo {
                 match (by_seq.get(&u.seq), &u.before) {
                     (Some(now), None) => {
                         let _ = psvc::delete_step(&self.db.conn, now.id, UNSTARTED).await;
                     }
                     (Some(now), Some(before)) => {
+                        let mut restored = before.clone();
+                        restored.confirmed = !needs_confirm(&prefs, &restored);
                         let _ = psvc::update_step(
                             &self.db.conn,
                             now.id,
                             Some(UNSTARTED),
                             StepWrite {
-                                content: Some(before.clone()),
+                                content: Some(restored),
                                 state: u.state.filter(|s| *s != StepState::Running),
                                 ..Default::default()
                             },
@@ -3255,7 +4140,9 @@ impl PersonalAgentEngine {
                         .await;
                     }
                     (None, Some(before)) => {
-                        if let Ok(s) = psvc::insert_step(&self.db.conn, p.id, before.clone()).await
+                        let mut restored = before.clone();
+                        restored.confirmed = !needs_confirm(&prefs, &restored);
+                        if let Ok(s) = psvc::insert_step(&self.db.conn, p.id, restored).await
                         {
                             if let Some(state) = u.state.filter(|s| *s != StepState::Pending) {
                                 let _ = psvc::update_step(
@@ -3535,18 +4422,19 @@ mod tests {
     #[test]
     fn code_work_is_done_once_it_landed_and_a_conversation_once_it_ended() {
         use crate::db::entities::work_task::{self, WorkTaskStatus};
+        let found = |t: &work_task::Model| TaskEvidence::Found(Box::new(t.clone()));
         let mut task: work_task::Model = super::super::ladder::tests::task(WorkTaskStatus::Review);
         task.files_changed = Some(3);
         // In review with changes: waits for its acceptance and merge.
         let d = dispatch(DispatchState::Review, DispatchMode::Task);
         assert_eq!(
-            dispatch_outcome(&d, Some(&task), None, false),
+            dispatch_outcome(&d, &found(&task), None, false),
             Outcome::Running
         );
         // Nothing changed: nothing to land.
         task.files_changed = Some(0);
         assert_eq!(
-            dispatch_outcome(&d, Some(&task), None, false),
+            dispatch_outcome(&d, &found(&task), None, false),
             Outcome::Done(Some("did it".into()))
         );
         // Merged.
@@ -3555,13 +4443,13 @@ mod tests {
         task.completion_kind = Some("merged".into());
         let d = dispatch(DispatchState::Completed, DispatchMode::Task);
         assert_eq!(
-            dispatch_outcome(&d, Some(&task), None, false),
+            dispatch_outcome(&d, &found(&task), None, false),
             Outcome::Done(Some("did it".into()))
         );
         // Delivered as a pull request, not merged yet.
         task.completion_kind = Some("delivered_pr".into());
         assert_eq!(
-            dispatch_outcome(&d, Some(&task), None, false),
+            dispatch_outcome(&d, &found(&task), None, false),
             Outcome::Running
         );
         // Delivered to a pull request and kept in review: the pull request
@@ -3590,44 +4478,164 @@ mod tests {
             watching: phase != "merged" && phase != "closed",
         };
         assert_eq!(
-            dispatch_outcome(&review, Some(&kept), None, false),
+            dispatch_outcome(&review, &found(&kept), None, false),
             Outcome::Running
         );
         assert_eq!(
-            dispatch_outcome(&review, Some(&kept), Some(&facts("checks_failed")), false),
+            dispatch_outcome(&review, &found(&kept), Some(&facts("checks_failed")), false),
             Outcome::Running
         );
         assert_eq!(
-            dispatch_outcome(&review, Some(&kept), Some(&facts("merged")), false),
+            dispatch_outcome(&review, &found(&kept), Some(&facts("merged")), false),
             Outcome::Done(Some("did it".into()))
         );
         assert!(matches!(
-            dispatch_outcome(&review, Some(&kept), Some(&facts("closed")), false),
+            dispatch_outcome(&review, &found(&kept), Some(&facts("closed")), false),
             Outcome::Failed(_)
         ));
         // In review with no pull request: a merged one elsewhere is not its.
         let mut local = kept.clone();
         local.delivery = None;
         assert_eq!(
-            dispatch_outcome(&review, Some(&local), Some(&facts("merged")), false),
+            dispatch_outcome(&review, &found(&local), Some(&facts("merged")), false),
             Outcome::Running
         );
         // A chat ended.
         let c = dispatch(DispatchState::Completed, DispatchMode::Chat);
         assert_eq!(
-            dispatch_outcome(&c, None, None, false),
+            dispatch_outcome(&c, &TaskEvidence::NotApplicable, None, false),
             Outcome::Done(Some("did it".into()))
         );
         // Interrupted: running while codeg retries it, failed otherwise.
         let i = dispatch(DispatchState::Interrupted, DispatchMode::Chat);
-        assert_eq!(dispatch_outcome(&i, None, None, true), Outcome::Running);
+        assert_eq!(
+            dispatch_outcome(&i, &TaskEvidence::NotApplicable, None, true),
+            Outcome::Running
+        );
         assert!(matches!(
-            dispatch_outcome(&i, None, None, false),
+            dispatch_outcome(&i, &TaskEvidence::NotApplicable, None, false),
             Outcome::Failed(_)
         ));
         let h = dispatch(DispatchState::HandedOver, DispatchMode::Session);
         assert!(matches!(
-            dispatch_outcome(&h, None, None, false),
+            dispatch_outcome(&h, &TaskEvidence::NotApplicable, None, false),
+            Outcome::Canceled(_)
+        ));
+    }
+
+    #[test]
+    fn task_change_dispatch_requires_task_evidence_and_preserves_other_semantics() {
+        use crate::db::entities::work_task::{self, WorkTaskStatus};
+        let found = |t: &work_task::Model| TaskEvidence::Found(Box::new(t.clone()));
+        let closed_pr = crate::models::personal_agent_overview::PrFacts {
+            watch_id: 1,
+            phase: Some("closed".into()),
+            passed: 0,
+            failed: 0,
+            pending: 0,
+            total: 0,
+            checks_known: true,
+            head: None,
+            merge_state: None,
+            last_read_at: None,
+            stale: false,
+            watching: false,
+        };
+
+        // Missing evidence on `task/change` in both Review and Completed fails
+        // with distinct, actionable recheck messages — never Done.
+        for state in [DispatchState::Review, DispatchState::Completed] {
+            let mut d = dispatch(state, DispatchMode::Task);
+            d.work_task_id = None;
+            match dispatch_outcome(&d, &TaskEvidence::Unbound, None, false) {
+                Outcome::Failed(msg) => {
+                    assert!(msg.contains("not bound") && msg.contains("recheck"), "{msg}");
+                }
+                other => panic!("expected Failed for Unbound in {state:?}, got {other:?}"),
+            }
+
+            d.work_task_id = Some(9);
+            match dispatch_outcome(
+                &d,
+                &TaskEvidence::ReadFailed("database is locked".into()),
+                None,
+                false,
+            ) {
+                Outcome::Failed(msg) => {
+                    assert!(
+                        msg.contains("could not read")
+                            && msg.contains("database is locked")
+                            && msg.contains("recheck"),
+                        "{msg}"
+                    );
+                }
+                other => panic!("expected Failed for ReadFailed in {state:?}, got {other:?}"),
+            }
+
+            match dispatch_outcome(&d, &TaskEvidence::Deleted, None, false) {
+                Outcome::Failed(msg) => {
+                    assert!(msg.contains("deleted") && msg.contains("recheck"), "{msg}");
+                }
+                other => panic!("expected Failed for Deleted in {state:?}, got {other:?}"),
+            }
+
+            match dispatch_outcome(&d, &TaskEvidence::NotApplicable, None, false) {
+                Outcome::Failed(msg) => assert!(msg.contains("recheck"), "{msg}"),
+                other => panic!("expected Failed guard for NotApplicable in {state:?}, got {other:?}"),
+            }
+        }
+
+        // Report deliverable completes in both Review and Completed even without task evidence.
+        for state in [DispatchState::Review, DispatchState::Completed] {
+            let mut r = dispatch(state, DispatchMode::Task);
+            r.deliverable = Some("report".into());
+            let t = super::super::ladder::tests::task(WorkTaskStatus::Review);
+            assert_eq!(
+                dispatch_outcome(&r, &found(&t), None, false),
+                Outcome::Done(Some("did it".into()))
+            );
+            assert_eq!(
+                dispatch_outcome(&r, &TaskEvidence::Unbound, None, false),
+                Outcome::Done(Some("did it".into()))
+            );
+        }
+
+        // Non-task modes (`Chat`, `Session`) with `NotApplicable` preserve completion.
+        for mode in [DispatchMode::Chat, DispatchMode::Session] {
+            let d = dispatch(DispatchState::Completed, mode);
+            assert_eq!(
+                dispatch_outcome(&d, &TaskEvidence::NotApplicable, None, false),
+                Outcome::Done(Some("did it".into()))
+            );
+        }
+
+        // `Found` semantics: Review with changes -> Running, files_changed == 0 -> Done,
+        // Done/merged -> Done, delivered_pr + PrClosed -> Failed, HandedOver -> Canceled.
+        let mut t = super::super::ladder::tests::task(WorkTaskStatus::Review);
+        t.files_changed = Some(2);
+        let review = dispatch(DispatchState::Review, DispatchMode::Task);
+        assert_eq!(dispatch_outcome(&review, &found(&t), None, false), Outcome::Running);
+        t.files_changed = Some(0);
+        assert_eq!(
+            dispatch_outcome(&review, &found(&t), None, false),
+            Outcome::Done(Some("did it".into()))
+        );
+        t.files_changed = Some(2);
+        t.status = WorkTaskStatus::Done;
+        t.completion_kind = Some("merged".into());
+        let completed = dispatch(DispatchState::Completed, DispatchMode::Task);
+        assert_eq!(
+            dispatch_outcome(&completed, &found(&t), None, false),
+            Outcome::Done(Some("did it".into()))
+        );
+        t.completion_kind = Some("delivered_pr".into());
+        match dispatch_outcome(&completed, &found(&t), Some(&closed_pr), false) {
+            Outcome::Failed(msg) => assert!(msg.contains("closed without being merged"), "{msg}"),
+            other => panic!("expected Failed for PrClosed, got {other:?}"),
+        }
+        let ho = dispatch(DispatchState::HandedOver, DispatchMode::Task);
+        assert!(matches!(
+            dispatch_outcome(&ho, &TaskEvidence::Unbound, None, false),
             Outcome::Canceled(_)
         ));
     }
@@ -3652,6 +4660,9 @@ mod tests {
             state,
             confirmed: true,
             work_snapshot: None,
+            base_branch: None,
+            base_sha: None,
+            base_dirty: false,
             dispatch_id: None,
             message_id: None,
             attempt: 0,

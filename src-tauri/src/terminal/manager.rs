@@ -618,9 +618,19 @@ impl TerminalManager {
     }
 
     pub fn write(&self, terminal_id: &str, data: &[u8]) -> Result<(), TerminalError> {
+        self.write_generation(terminal_id, data, None)
+    }
+
+    pub(crate) fn write_generation(
+        &self,
+        terminal_id: &str,
+        data: &[u8],
+        expected: Option<&str>,
+    ) -> Result<(), TerminalError> {
         let terminals = lock_terminals(&self.terminals);
         let instance = terminals
             .get(terminal_id)
+            .filter(|pty| expected.is_none_or(|g| pty.generation == g))
             .ok_or_else(|| TerminalError::NotFound(terminal_id.to_string()))?;
         instance
             .write_tx
@@ -630,9 +640,20 @@ impl TerminalManager {
     }
 
     pub fn resize(&self, terminal_id: &str, cols: u16, rows: u16) -> Result<(), TerminalError> {
+        self.resize_generation(terminal_id, cols, rows, None)
+    }
+
+    pub(crate) fn resize_generation(
+        &self,
+        terminal_id: &str,
+        cols: u16,
+        rows: u16,
+        expected: Option<&str>,
+    ) -> Result<(), TerminalError> {
         let terminals = lock_terminals(&self.terminals);
         let instance = terminals
             .get(terminal_id)
+            .filter(|pty| expected.is_none_or(|g| pty.generation == g))
             .ok_or_else(|| TerminalError::NotFound(terminal_id.to_string()))?;
         instance
             .master
@@ -720,18 +741,39 @@ impl TerminalManager {
 
     /// Close a terminal: end its process and forget it, final output included.
     pub fn kill(&self, terminal_id: &str) -> Result<(), TerminalError> {
-        self.end(terminal_id, false)
+        self.end(terminal_id, false, None)
     }
 
     /// End a terminal's process but keep its record, as if it had exited on
     /// its own: the final output stays there for any viewer — a reloaded tab
     /// included — until the terminal is closed with [`Self::kill`].
     pub fn stop(&self, terminal_id: &str) -> Result<(), TerminalError> {
-        self.end(terminal_id, true)
+        self.end(terminal_id, true, None)
     }
 
-    fn end(&self, terminal_id: &str, keep_record: bool) -> Result<(), TerminalError> {
+    #[cfg(feature = "tauri-runtime")]
+    pub(crate) fn stop_generation(
+        &self,
+        terminal_id: &str,
+        generation: &str,
+    ) -> Result<(), TerminalError> {
+        self.end(terminal_id, true, Some(generation))
+    }
+
+    fn end(
+        &self,
+        terminal_id: &str,
+        keep_record: bool,
+        expected: Option<&str>,
+    ) -> Result<(), TerminalError> {
         let mut terminals = lock_terminals(&self.terminals);
+        if expected.is_some_and(|g| {
+            terminals
+                .get(terminal_id)
+                .is_none_or(|pty| pty.generation != g)
+        }) {
+            return Err(TerminalError::NotFound(terminal_id.to_owned()));
+        }
         if let Some(mut instance) = terminals.remove(terminal_id) {
             if keep_record {
                 // Recorded before the table lock is released, so no snapshot

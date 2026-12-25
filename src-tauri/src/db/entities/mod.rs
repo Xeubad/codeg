@@ -1,3 +1,6 @@
+pub mod agent_experience;
+pub mod agent_experience_recall_log;
+pub mod agent_model_policy;
 pub mod agent_setting;
 pub mod app_metadata;
 pub mod assistant;
@@ -46,7 +49,11 @@ pub mod personal_agent_rule_state;
 pub mod personal_agent_watch;
 pub mod personal_agent_watch_name;
 pub mod personal_agent_signal;
+pub mod plan_step_subsession;
 pub mod prelude;
+pub mod project_handoff;
+pub mod project_team;
+pub mod project_team_member;
 pub mod quick_message;
 pub mod remote_workspace_connection;
 pub mod srn_web_login;

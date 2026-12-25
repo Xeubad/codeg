@@ -10,7 +10,47 @@ use chrono_tz::Tz;
 
 /// Now, as the assistants see it.
 pub fn now() -> DateTime<Utc> {
-    Utc::now() + offset()
+    Utc::now() + offset() + test_offset()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_OFFSET_SECS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn test_offset() -> chrono::Duration {
+    TEST_OFFSET_SECS.with(|c| chrono::Duration::seconds(c.get()))
+}
+
+#[cfg(not(test))]
+fn test_offset() -> chrono::Duration {
+    chrono::Duration::zero()
+}
+
+/// Scoped virtual clock shift for unit tests on the current thread.
+#[cfg(test)]
+pub struct TestClockShift {
+    prev: i64,
+}
+
+#[cfg(test)]
+impl TestClockShift {
+    pub fn advance_secs(secs: i64) -> Self {
+        let prev = TEST_OFFSET_SECS.with(|c| {
+            let old = c.get();
+            c.set(old + secs);
+            old
+        });
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestClockShift {
+    fn drop(&mut self) {
+        TEST_OFFSET_SECS.with(|c| c.set(self.prev));
+    }
 }
 
 #[cfg(debug_assertions)]

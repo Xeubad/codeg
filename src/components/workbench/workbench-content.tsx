@@ -10,6 +10,11 @@ import {
   AutomationsPageTitle,
 } from "@/components/automations/automations-page"
 import { CanvasPage, CanvasPageTitle } from "@/components/canvas/canvas-page"
+import {
+  DevWorkbenchChromeActions,
+  DevWorkbenchPage,
+  DevWorkbenchPageTitle,
+} from "@/components/dev-workbench/dev-workbench-page"
 import { ForgeChromeActions } from "@/components/forge/forge-chrome-actions"
 import { ForgePage, ForgePageTitle } from "@/components/forge/forge-page"
 import {
@@ -38,6 +43,7 @@ import {
  */
 const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
   personalAgent: PersonalAgentPage,
+  devWorkbench: DevWorkbenchPage,
   automations: AutomationsPage,
   tasks: TasksPage,
   forge: ForgePage,
@@ -51,6 +57,7 @@ const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
 const WORKBENCH_ROUTE_STRIPS: Partial<Record<WorkbenchRouteId, ComponentType>> =
   {
     personalAgent: PersonalAgentPageTitle,
+    devWorkbench: DevWorkbenchPageTitle,
     automations: AutomationsPageTitle,
     tasks: TasksPageTitle,
     forge: ForgePageTitle,
@@ -75,6 +82,7 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
   Record<WorkbenchRouteId, ComponentType<WorkbenchChromeActionsProps>>
 > = {
   personalAgent: PersonalAgentChromeActions,
+  devWorkbench: DevWorkbenchChromeActions,
   forge: ForgeChromeActions,
   tasks: TasksChromeActions,
   harness: HarnessChromeActions,

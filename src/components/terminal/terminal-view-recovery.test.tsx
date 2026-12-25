@@ -194,6 +194,27 @@ describe("TerminalView recovery", () => {
     h.ready = null
   })
 
+  it("rejects a reused PTY ID when the expected generation is gone", async () => {
+    h.snapshot.mockResolvedValue(snapshot("wrong output", 3))
+    const exited = vi.fn()
+    const view = render(
+      <TerminalView
+        {...props}
+        attach
+        spawnOnMissing={false}
+        expectedGeneration="old-generation"
+        onProcessExited={exited}
+      />
+    )
+    await waitFor(() => expect(exited).toHaveBeenCalledWith(props.terminalId))
+    expect(h.writes.join("")).not.toContain("wrong output")
+    act(() => h.onData?.("blocked"))
+    view.unmount()
+    expect(h.write).not.toHaveBeenCalled()
+    expect(h.spawn).not.toHaveBeenCalled()
+    expect(h.kill).not.toHaveBeenCalled()
+  })
+
   it("restores a live PTY, filters old-generation events, and fills WS gaps from a snapshot", async () => {
     h.snapshot.mockResolvedValueOnce(snapshot("before", 2))
     const view = render(

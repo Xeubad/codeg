@@ -57,6 +57,15 @@ pub struct NewStep {
     pub confirmed: bool,
     /// The work config the step was approved with (see the entity field).
     pub work_snapshot: Option<String>,
+    /// Git base branch captured for a `task` step.
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    /// Git HEAD SHA captured for a `task` step.
+    #[serde(default)]
+    pub base_sha: Option<String>,
+    /// Whether the project checkout had uncommitted changes when captured.
+    #[serde(default)]
+    pub base_dirty: bool,
 }
 
 impl NewStep {
@@ -76,6 +85,9 @@ impl NewStep {
             depends_on: s.deps(),
             confirmed: s.confirmed,
             work_snapshot: s.work_snapshot.clone(),
+            base_branch: s.base_branch.clone(),
+            base_sha: s.base_sha.clone(),
+            base_dirty: s.base_dirty,
         }
     }
 }
@@ -98,6 +110,9 @@ fn step_active(plan_id: i32, s: NewStep, now: DateTime<Utc>) -> step::ActiveMode
         state: Set(StepState::Pending),
         confirmed: Set(s.confirmed),
         work_snapshot: Set(s.work_snapshot),
+        base_branch: Set(s.base_branch),
+        base_sha: Set(s.base_sha),
+        base_dirty: Set(s.base_dirty),
         dispatch_id: Set(None),
         message_id: Set(None),
         attempt: Set(0),
@@ -499,7 +514,10 @@ pub async fn update_step<C: ConnectionTrait>(
                 Expr::value(serde_json::to_string(&c.depends_on).unwrap_or_else(|_| "[]".into())),
             )
             .col_expr(step::Column::Confirmed, Expr::value(c.confirmed))
-            .col_expr(step::Column::WorkSnapshot, Expr::value(c.work_snapshot));
+            .col_expr(step::Column::WorkSnapshot, Expr::value(c.work_snapshot))
+            .col_expr(step::Column::BaseBranch, Expr::value(c.base_branch))
+            .col_expr(step::Column::BaseSha, Expr::value(c.base_sha))
+            .col_expr(step::Column::BaseDirty, Expr::value(c.base_dirty));
     }
     if let Some(s) = w.state {
         q = q.col_expr(step::Column::State, Expr::value(s));

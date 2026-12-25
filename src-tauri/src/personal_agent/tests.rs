@@ -15450,6 +15450,9 @@ mod against_a_forge {
                     depends_on: vec![],
                     confirmed: true,
                     work_snapshot: None,
+                    base_branch: None,
+                    base_sha: None,
+                    base_dirty: false,
                 }],
                 None,
                 None,
@@ -20644,6 +20647,58 @@ async fn plan_card(
     (n, data_of(&row))
 }
 
+async fn until_step_dispatched(
+    engine: &PersonalAgentEngine,
+    plan: i32,
+    seq: i32,
+) -> crate::db::entities::personal_agent_plan_step::Model {
+    for _ in 0..200 {
+        if let Some(s) = plan_steps(engine, plan)
+            .await
+            .into_iter()
+            .find(|s| s.seq == seq)
+        {
+            if s.dispatch_id.is_some() || s.message_id.is_some() {
+                return s;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("step {seq} of plan {plan} never got dispatch_id or message_id");
+}
+
+async fn start_plan_as_seen(
+    engine: &Arc<PersonalAgentEngine>,
+    plan: i32,
+) -> Result<crate::models::personal_agent::TimelineRow, String> {
+    let (n, card) = plan_card(engine, plan).await;
+    let av = card["plan"]["approval_version"]
+        .as_str()
+        .map(str::to_string);
+    engine
+        .act_on_notice_with_approval_version(n.id, "start", None, av)
+        .await
+}
+
+async fn confirm_step_as_seen(
+    engine: &Arc<PersonalAgentEngine>,
+    plan: i32,
+    seq: i32,
+) -> Result<crate::models::personal_agent::TimelineRow, String> {
+    let (n, card) = plan_card(engine, plan).await;
+    let av = card["plan"]["steps"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s["seq"].as_i64() == Some(seq as i64))
+                .and_then(|s| s["approval_version"].as_str())
+        })
+        .map(str::to_string);
+    engine
+        .act_on_notice_with_approval_version(n.id, &format!("confirm:{seq}"), None, av)
+        .await
+}
+
 /// The plan event of a step's failure, as the assistant's turn takes it:
 /// delivered in a batch, and the batch done.
 async fn turn_takes_plan_events(engine: &PersonalAgentEngine) {
@@ -21127,11 +21182,11 @@ async fn a_cross_assistant_step_runs_on_the_others_work_and_the_plan_still_owns_
     .await;
     assert!(out.ok, "{}", out.text);
     let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
-    let (n, card) = plan_card(&primary, id).await;
+    let (_n, card) = plan_card(&primary, id).await;
     // The card says who runs it: the worker, on Codex.
     assert_eq!(card["plan"]["steps"][0]["target_kind"], "bot");
     assert_eq!(card["plan"]["steps"][0]["agent_type"], "codex");
-    primary.act_on_notice(n.id, "start").await.unwrap();
+    start_plan_as_seen(&primary, id).await.unwrap();
     let s = until_step(&primary, id, 1, StepState::Running).await;
     let d = dispatch_state(&primary, s.dispatch_id.unwrap()).await;
     // Ownership stays the plan's: its assistant, not the worker.
@@ -21176,10 +21231,1605 @@ async fn a_cross_assistant_step_waits_for_the_owner_before_it_is_handed_out() {
     assert!(s.dispatch_id.is_none());
     assert!(s.message_id.is_none());
     // Their start confirms it, and it goes.
-    let (n, _) = plan_card(&primary, id).await;
-    primary.act_on_notice(n.id, "start").await.unwrap();
+    start_plan_as_seen(&primary, id).await.unwrap();
     let s = until_step(&primary, id, 1, StepState::Running).await;
     assert!(s.dispatch_id.is_some());
+}
+
+fn git_output(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {args:?} in {} failed: {}",
+        dir.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn init_synthetic_repo(dir: &std::path::Path) -> String {
+    std::fs::create_dir_all(dir).expect("mkdir repo");
+    git_in(dir, &["init", "-q", "-b", "main"]);
+    git_in(dir, &["config", "core.autocrlf", "false"]);
+    std::fs::write(dir.join("README.md"), "# Demo\n\nRun: pnpm wrong-cmd\n").expect("write README");
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["commit", "-q", "-m", "initial commit"]);
+    git_output(dir, &["rev-parse", "HEAD"])
+}
+
+fn work_config_with_options(
+    agent_type: AgentType,
+    mode_id: &str,
+    mode_label: &str,
+    options: &[(&str, &str, &str)],
+) -> AssistantAgentConfig {
+    let mut config_values = std::collections::BTreeMap::new();
+    let mut option_labels = Vec::new();
+    for (id, name, value) in options {
+        config_values.insert((*id).to_string(), (*value).to_string());
+        option_labels.push(crate::models::AssistantOptionLabel {
+            id: (*id).to_string(),
+            kind: crate::models::AssistantOptionKind::Select,
+            name: (*name).to_string(),
+            value_label: (*value).to_string(),
+        });
+    }
+    AssistantAgentConfig {
+        agent_type,
+        agent_options: crate::acp::delegation::types::AgentDelegationDefaults {
+            mode_id: Some(mode_id.to_string()),
+            config_values,
+        },
+        label_snapshot: AssistantLabelSnapshot {
+            agent: format!("{agent_type:?}"),
+            mode: Some(mode_label.to_string()),
+            options: option_labels,
+        },
+    }
+}
+
+fn codex_gpt53_cfg() -> AssistantAgentConfig {
+    work_config_with_options(
+        AgentType::Codex,
+        "full-access",
+        "Full Access",
+        &[("model", "Model", "gpt-5.3-codex")],
+    )
+}
+
+fn claude_opus4_cfg() -> AssistantAgentConfig {
+    work_config_with_options(
+        AgentType::ClaudeCode,
+        "plan",
+        "Plan",
+        &[("model", "Model", "claude-opus-4")],
+    )
+}
+
+async fn save_bot_work(
+    engine: &PersonalAgentEngine,
+    bot_id: i32,
+    cfg: &AssistantAgentConfig,
+    instructions: Option<&str>,
+) {
+    svc::save_bot(
+        &engine.db.conn,
+        bot_id,
+        svc::AgentWrite {
+            work: Some(svc::AgentColumns::of(cfg)),
+            work_instructions: instructions.map(|s| Some(s.to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn unset_bot_work(engine: &PersonalAgentEngine, bot_id: i32) {
+    use sea_orm::{ActiveModelTrait, Set};
+    let row = svc::get_bot(&engine.db.conn, bot_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut am: crate::db::entities::personal_agent::ActiveModel = row.into();
+    am.work_agent_type = Set(String::new());
+    am.work_agent_options = Set(String::new());
+    am.work_label_snapshot = Set(String::new());
+    am.update(&engine.db.conn).await.unwrap();
+}
+
+async fn create_single_step_plan(
+    engine: &Arc<PersonalAgentEngine>,
+    title: &str,
+    step_json: serde_json::Value,
+) -> i32 {
+    let out = call(
+        engine,
+        "plan_create",
+        json!({ "title": title, "steps": [step_json] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    out.data["plan"]["id"].as_i64().unwrap() as i32
+}
+
+async fn worktree_path_of_task(
+    engine: &PersonalAgentEngine,
+    task: &work_task_entity::Model,
+) -> (crate::models::FolderDetail, std::path::PathBuf) {
+    let wt_folder_id = task.worktree_folder_id.expect("worktree folder attached");
+    let wt_folder = crate::db::service::folder_service::get_folder_by_id(
+        &engine.db.conn,
+        wt_folder_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let wt_path = std::path::PathBuf::from(&wt_folder.path);
+    (wt_folder, wt_path)
+}
+
+async fn wait_for_step(
+    engine: &PersonalAgentEngine,
+    plan_id: i32,
+    seq: i32,
+    pred: impl Fn(&crate::db::entities::personal_agent_plan_step::Model) -> bool,
+) -> crate::db::entities::personal_agent_plan_step::Model {
+    for _ in 0..200 {
+        if let Some(s) = plan_steps(engine, plan_id)
+            .await
+            .into_iter()
+            .find(|s| s.seq == seq)
+        {
+            if pred(&s) {
+                return s;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("step {seq} of plan {plan_id} did not satisfy predicate");
+}
+
+struct CrossAssistantTaskFixture {
+    host: Arc<EngineHost>,
+    primary: Arc<PersonalAgentEngine>,
+    task_engine: Arc<crate::work_task::TaskEngine>,
+    worker_id: i32,
+    worker_work_cfg: AssistantAgentConfig,
+    project_id: i32,
+    repo_dir: std::path::PathBuf,
+    main_sha: String,
+    tmp: tempfile::TempDir,
+}
+
+async fn cross_assistant_task_fixture() -> CrossAssistantTaskFixture {
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = EngineHost::new_for_test(
+        crate::db::AppDatabase {
+            conn: db.conn.clone(),
+        },
+        tmp.path().to_path_buf(),
+    );
+    let primary = host.primary();
+    let primary_work_cfg = work_config_with_options(
+        AgentType::ClaudeCode,
+        "plan",
+        "Plan",
+        &[("model", "Model", "claude-sonnet")],
+    );
+    primary
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain(AgentType::ClaudeCode)),
+            locale: Some("en".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    save_bot_work(
+        &primary,
+        primary.bot().await,
+        &primary_work_cfg,
+        Some("Primary standing rule."),
+    )
+    .await;
+
+    let worker_id = worker_row(&primary, "DocMember").await;
+    let worker_work_cfg = work_config_with_options(
+        AgentType::Codex,
+        "full-access",
+        "Full Access",
+        &[
+            ("model", "Model", "gpt-5.3-codex"),
+            ("reasoning_effort", "Reasoning Effort", "high"),
+        ],
+    );
+    save_bot_work(
+        &primary,
+        worker_id,
+        &worker_work_cfg,
+        Some("Doc member strict rule."),
+    )
+    .await;
+
+    // Exercise real handoff::check_folder and isolated real worktree creation.
+    primary
+        .folders_trusted_for_test
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let task_engine = crate::work_task::engine::test_engine_worktree_only(
+        crate::db::AppDatabase {
+            conn: db.conn.clone(),
+        },
+        tmp.path().to_path_buf(),
+    );
+    primary.set_task_engine_for_test(task_engine.clone());
+
+    let repo_dir = tmp.path().join("workspace").join("demo-repo");
+    let main_sha = init_synthetic_repo(&repo_dir);
+    let project_id =
+        crate::db::test_helpers::seed_folder(&db, &repo_dir.to_string_lossy()).await;
+
+    CrossAssistantTaskFixture {
+        host,
+        primary,
+        task_engine,
+        worker_id,
+        worker_work_cfg,
+        project_id,
+        repo_dir,
+        main_sha,
+        tmp,
+    }
+}
+
+async fn count_dispatches(engine: &PersonalAgentEngine) -> usize {
+    crate::db::entities::personal_agent_dispatch::Entity::find()
+        .all(&engine.db.conn)
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn count_work_tasks(engine: &PersonalAgentEngine) -> usize {
+    work_task_entity::Entity::find()
+        .all(&engine.db.conn)
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn until_task_worktree_ready(
+    engine: &PersonalAgentEngine,
+    dispatch_id: i32,
+) -> (
+    crate::db::entities::personal_agent_dispatch::Model,
+    work_task_entity::Model,
+) {
+    for _ in 0..250 {
+        let d = dispatch_state(engine, dispatch_id).await;
+        assert_ne!(
+            d.state,
+            DispatchState::Failed,
+            "dispatch d{dispatch_id} failed unexpectedly: {:?}",
+            d.error
+        );
+        if let Some(task_id) = d.work_task_id {
+            let task = crate::db::service::work_task_service::get_model(&engine.db.conn, task_id)
+                .await
+                .unwrap();
+            assert_ne!(
+                task.status,
+                WorkTaskStatus::Failed,
+                "work_task #{task_id} failed unexpectedly: reason={:?}, err={:?}",
+                task.failure_reason,
+                task.last_error
+            );
+            if task.worktree_folder_id.is_some() && task.status == WorkTaskStatus::Preparing {
+                return (d, task);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let d = dispatch_state(engine, dispatch_id).await;
+    panic!("dispatch d{dispatch_id} worktree never became ready: {d:?}");
+}
+
+/// Cross-assistant `task/change` step: waits for owner approval, rejects
+/// duplicate approval, creates 1:1 `plan step -> dispatch -> work_task` with
+/// original PA ownership, worker member & program identity, isolated real git
+/// worktree, and original PA stop authority.
+#[tokio::test]
+async fn a_cross_assistant_step_creates_one_project_task() {
+    let f = cross_assistant_task_fixture().await;
+    let primary_row = svc::get_bot(&f.primary.db.conn, f.primary.bot().await)
+        .await
+        .unwrap()
+        .unwrap();
+    let worker_row = svc::get_bot(&f.primary.db.conn, f.worker_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(worker_row.uid.is_some(), "worker must have a distinct uid");
+    assert_ne!(worker_row.uid, primary_row.uid);
+
+    let out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Fix README command",
+            "goal": "Correct the documented check command",
+            "steps": [{
+                "title": "Update README command",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": f.project_id,
+                "deliverable": "change",
+                "prompt": "Replace `pnpm wrong-cmd` in README.md with `pnpm test`.",
+                "done_when": "README.md documents `pnpm test` and the check passes."
+            }]
+        }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let plan_id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+
+    // Before confirmation: unconfirmed pending step, zero dispatch & zero work_task.
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Draft);
+    let s = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed);
+    assert!(s.dispatch_id.is_none());
+    assert!(s.message_id.is_none());
+    let view_before = f.primary.plan_view(plan_id).await.unwrap();
+    assert!(view_before.steps[0].work_task_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Tick while still unconfirmed must not dispatch anything.
+    f.primary.plan_tick().await;
+    let s = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed);
+    assert!(s.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Owner approves via Start; duplicate Start is refused and creates nothing extra.
+    let (n, card) = plan_card(&f.primary, plan_id).await;
+    assert_eq!(card["plan"]["steps"][0]["target_kind"], "bot");
+    assert_eq!(card["plan"]["steps"][0]["agent_type"], "codex");
+    assert_eq!(card["plan"]["steps"][0]["project_id"], f.project_id);
+    let plan_av = card["plan"]["approval_version"]
+        .as_str()
+        .expect("plan card must carry approval_version")
+        .to_string();
+    f.primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(plan_av.clone()))
+        .await
+        .unwrap();
+    let dup = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(plan_av))
+        .await;
+    assert!(dup.is_err(), "duplicate approval must be refused");
+
+    let s = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let dispatch_id = s.dispatch_id.expect("step must link dispatch");
+    let (_, task) = until_task_worktree_ready(&f.primary, dispatch_id).await;
+    f.primary.sync_task_dispatch(dispatch_id).await;
+    let d = dispatch_state(&f.primary, dispatch_id).await;
+    assert_eq!(d.state, DispatchState::Running);
+    assert!(d.error.is_none());
+
+    // 1:1 traceability: plan step -> dispatch -> work_task.
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 1);
+    assert_eq!(s.dispatch_id, Some(d.id));
+    assert_eq!(d.work_task_id, Some(task.id));
+    assert_eq!(task.personal_agent_dispatch_id, Some(d.id));
+    let view_after = f.primary.plan_view(plan_id).await.unwrap();
+    assert_eq!(view_after.steps[0].dispatch_id, Some(d.id));
+    assert_eq!(view_after.steps[0].work_task_id, Some(task.id));
+    assert_eq!(view_after.steps[0].agent_type, Some(AgentType::Codex));
+
+    // Ownership stays with the original PA.
+    assert_eq!(d.bot_id, Some(f.primary.bot().await));
+    assert_ne!(d.bot_id, Some(f.worker_id));
+
+    // Member identity vs program/config identity asserted separately.
+    let work = super::dispatch::work_of(&d);
+    assert_eq!(work.bot_uid, worker_row.uid, "member uid must be DocMember");
+    assert_ne!(work.bot_uid, primary_row.uid);
+    assert_eq!(work.name, "DocMember", "member name must be DocMember");
+
+    assert_eq!(work.agent_type, AgentType::Codex, "program must be worker's Codex");
+    assert_eq!(work.agent_options, f.worker_work_cfg.agent_options);
+    assert_eq!(work.instructions, "Doc member strict rule.");
+    assert_ne!(work.instructions, "Primary standing rule.");
+
+    // Project binding and frozen WorkTaskConfig snapshot.
+    assert_eq!(d.folder_id, Some(f.project_id));
+    assert_eq!(task.folder_id, f.project_id);
+    let task_cfg: crate::models::WorkTaskConfig =
+        serde_json::from_str(&task.config).expect("parse WorkTaskConfig");
+    assert_eq!(task_cfg.agent_type.as_deref(), Some("codex"));
+    assert_eq!(task_cfg.mode_id.as_deref(), Some("full-access"));
+    assert_eq!(
+        task_cfg.config_values,
+        f.worker_work_cfg.agent_options.config_values
+    );
+    assert_eq!(task_cfg.executor_name.as_deref(), Some("DocMember"));
+    assert!(task_cfg.agent_config_frozen);
+    assert_eq!(task_cfg.deliverable, None);
+    let prompt_json = serde_json::to_string(&task_cfg.prompt_blocks).unwrap();
+    assert!(
+        prompt_json.contains("Doc member strict rule."),
+        "work task prompt blocks must carry worker instructions: {prompt_json}"
+    );
+    assert!(
+        !prompt_json.contains("Primary standing rule."),
+        "work task prompt blocks must not carry primary instructions: {prompt_json}"
+    );
+
+    // Real git worktree created inside tempdir; modifying it leaves main checkout untouched.
+    let (wt_folder, wt_path) = worktree_path_of_task(&f.primary, &task).await;
+    assert!(
+        wt_path.starts_with(f.tmp.path()),
+        "worktree {} must remain inside isolated tempdir {}",
+        wt_path.display(),
+        f.tmp.path().display()
+    );
+    assert_ne!(wt_path, f.repo_dir);
+    assert_eq!(wt_folder.parent_id, Some(f.project_id));
+    assert!(wt_path.join(".git").exists(), "worktree must have a .git marker");
+    assert_eq!(task.base_branch.as_deref(), Some("main"));
+    assert_eq!(task.base_sha.as_deref(), Some(f.main_sha.as_str()));
+    assert_eq!(
+        task.work_branch.as_deref(),
+        Some(format!("task/{}", task.id).as_str())
+    );
+
+    std::fs::write(wt_path.join("README.md"), "# Demo\n\nRun: pnpm test\n").unwrap();
+    assert!(std::fs::read_to_string(wt_path.join("README.md"))
+        .unwrap()
+        .contains("pnpm test"));
+    assert!(git_output(&wt_path, &["status", "--porcelain"]).contains("README.md"));
+    assert!(
+        std::fs::read_to_string(f.repo_dir.join("README.md"))
+            .unwrap()
+            .contains("pnpm wrong-cmd"),
+        "project main checkout must remain untouched"
+    );
+    assert!(
+        git_output(&f.repo_dir, &["status", "--porcelain"]).is_empty(),
+        "project main checkout git status must stay clean"
+    );
+
+    // Stop authority belongs to the original PA, never the worker.
+    let worker_engine = f.host.engine_for(Some(f.worker_id)).await.unwrap();
+    let stolen = worker_engine
+        .stop_dispatch_as(
+            &d,
+            super::stop::StoppedBy::Agent {
+                reason: "unauthorized worker stop".into(),
+            },
+            Default::default(),
+        )
+        .await;
+    assert!(
+        stolen.is_err() && stolen.unwrap_err().contains("not this assistant's"),
+        "worker must not be able to stop primary PA's dispatch"
+    );
+    assert_eq!(dispatch_state(&f.primary, d.id).await.state, DispatchState::Running);
+
+    f.primary.act_on_notice(n.id, "stop").await.unwrap();
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Stopped);
+    f.primary.act_on_notice(n.id, "cancel_step:1").await.unwrap();
+
+    let s_stopped = plan_steps(&f.primary, plan_id).await.remove(0);
+    let d_stopped = dispatch_state(&f.primary, d.id).await;
+    let task_stopped =
+        crate::db::service::work_task_service::get_model(&f.primary.db.conn, task.id)
+            .await
+            .unwrap();
+    assert_eq!(s_stopped.state, StepState::Canceled);
+    assert_eq!(d_stopped.state, DispatchState::Canceled);
+    assert_eq!(
+        super::stop::stopped_by_of(&d_stopped),
+        Some(super::stop::StoppedBy::Owner)
+    );
+    assert_eq!(task_stopped.status, WorkTaskStatus::Canceled);
+    let cancel_rec = crate::db::service::work_task_service::latest_cancel_of_run(
+        &f.primary.db.conn,
+        task.id,
+        task_stopped.run_seq,
+    )
+    .await
+    .unwrap()
+    .expect("work_task cancel event");
+    assert_eq!(cancel_rec.pa_stop, Some((d.id, "owner".to_string())));
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 1);
+}
+
+/// Rejecting a cross-assistant `task/change` plan before start produces zero
+/// dispatches, zero work_tasks, and no worktree on disk.
+#[tokio::test]
+async fn a_cross_assistant_step_rejected_before_start_creates_no_dispatch_or_task() {
+    let f = cross_assistant_task_fixture().await;
+    let plan_id = create_single_step_plan(
+        &f.primary,
+        "Cancel before start",
+        json!({
+            "title": "Edit README",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Fix README.md"
+        }),
+    )
+    .await;
+    let (n, _) = plan_card(&f.primary, plan_id).await;
+
+    f.primary.act_on_notice(n.id, "cancel").await.unwrap();
+    f.primary.plan_tick().await;
+
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Canceled);
+    assert_eq!(plan_steps(&f.primary, plan_id).await[0].state, StepState::Stopped);
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+    let workspace_entries: Vec<_> = std::fs::read_dir(f.repo_dir.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(workspace_entries, vec![std::ffi::OsString::from("demo-repo")]);
+}
+
+/// Recovery/replay after a crash between claiming `Running` (`dispatch_id: None`)
+/// and linking the dispatch creates at most ONE dispatch and ONE work_task under
+/// the same `op_id`.
+#[tokio::test]
+async fn a_cross_assistant_step_recovery_replay_creates_at_most_one_dispatch_and_task() {
+    let f = cross_assistant_task_fixture().await;
+    let plan_id = create_single_step_plan(
+        &f.primary,
+        "Crash recovery",
+        json!({
+            "title": "Edit README",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Fix README.md"
+        }),
+    )
+    .await;
+    let step = plan_steps(&f.primary, plan_id).await.remove(0);
+
+    // Simulate crash right after `start_step` claimed `Running` with `dispatch_id: None`.
+    psvc::update(
+        &f.primary.db.conn,
+        plan_id,
+        Some(&[PlanState::Draft]),
+        psvc::PlanWrite {
+            state: Some(PlanState::Running),
+            started_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    psvc::update_step(
+        &f.primary.db.conn,
+        step.id,
+        Some(&[StepState::Pending]),
+        psvc::StepWrite {
+            state: Some(StepState::Running),
+            confirmed: Some(true),
+            bump_attempt: true,
+            dispatch_id: Some(None),
+            started_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Replay pass 1: recovers unsent step and creates exactly one dispatch + work_task.
+    f.primary.advance_plan(plan_id).await;
+    f.primary.plan_tick().await;
+    let recovered = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let d1 = recovered.dispatch_id.expect("recovered dispatch_id");
+    let (_, t1) = until_task_worktree_ready(&f.primary, d1).await;
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 1);
+
+    // Simulate crash after `record_dispatch_with` committed op_id but before
+    // `update_step` saved `dispatch_id`, then replay `advance_plan` + `plan_tick` twice.
+    psvc::update_step(
+        &f.primary.db.conn,
+        step.id,
+        Some(&[StepState::Running]),
+        psvc::StepWrite {
+            dispatch_id: Some(None),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    f.primary.advance_plan(plan_id).await;
+    f.primary.plan_tick().await;
+    f.primary.plan_tick().await;
+
+    let replayed = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(
+        replayed.dispatch_id,
+        Some(d1),
+        "replay under same op_id must re-attach the original dispatch"
+    );
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 1);
+    assert_eq!(dispatch_state(&f.primary, d1).await.work_task_id, Some(t1.id));
+}
+
+/// Invalid preconditions on cross-assistant `task` steps are refused or fail
+/// cleanly without downgrading to `chat`, falling back to primary's work agent,
+/// or writing into an invalid project directory.
+#[tokio::test]
+async fn a_cross_assistant_step_invalid_preconditions_are_refused_without_downgrade() {
+    let f = cross_assistant_task_fixture().await;
+
+    // 1. `task` without `project_id` -> refused, no downgrade to chat, zero dispatch.
+    let no_project = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "No project",
+            "steps": [{
+                "title": "Edit",
+                "to": f.worker_id,
+                "mode": "task",
+                "deliverable": "change",
+                "prompt": "Fix README.md"
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        !no_project.ok && no_project.text.contains("project_id"),
+        "{}",
+        no_project.text
+    );
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // 2. Non-existent `project_id` -> refused.
+    let missing_project = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Missing project",
+            "steps": [{
+                "title": "Edit",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": 999_999,
+                "deliverable": "change",
+                "prompt": "Fix README.md"
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        !missing_project.ok && missing_project.text.contains("does not exist"),
+        "{}",
+        missing_project.text
+    );
+
+    // 3. Worktree child folder (`parent_id.is_some()`) -> refused.
+    let child_dir = f.tmp.path().join("workspace").join("demo-repo-wt-child");
+    std::fs::create_dir_all(&child_dir).unwrap();
+    let child_folder = crate::db::service::folder_service::add_folder_with_parent(
+        &f.primary.db.conn,
+        &child_dir.to_string_lossy(),
+        Some(f.project_id),
+    )
+    .await
+    .unwrap();
+    let child_detail = crate::db::service::folder_service::get_folder_by_id(
+        &f.primary.db.conn,
+        child_folder.id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(child_detail.parent_id, Some(f.project_id));
+    let wt_target = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Worktree child",
+            "steps": [{
+                "title": "Edit",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": child_folder.id,
+                "deliverable": "change",
+                "prompt": "Fix README.md"
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        !wt_target.ok && wt_target.text.contains("not a project folder"),
+        "{}",
+        wt_target.text
+    );
+
+    // 4. Git repo with NO initial commit -> refused, nothing written to directory.
+    let unborn_dir = f.tmp.path().join("workspace").join("unborn-repo");
+    std::fs::create_dir_all(&unborn_dir).unwrap();
+    git_in(&unborn_dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(unborn_dir.join("README.md"), "uncommitted\n").unwrap();
+    let entries_before = || {
+        let mut names: Vec<_> = std::fs::read_dir(&unborn_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = entries_before();
+    let unborn_id =
+        crate::db::test_helpers::seed_folder(&f.primary.db, &unborn_dir.to_string_lossy()).await;
+    let unborn_res = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Unborn repo",
+            "steps": [{
+                "title": "Edit",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": unborn_id,
+                "deliverable": "change",
+                "prompt": "Fix README.md"
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        !unborn_res.ok && unborn_res.text.contains("no commit yet"),
+        "{}",
+        unborn_res.text
+    );
+    assert_eq!(entries_before(), before);
+    assert_eq!(
+        std::fs::read_to_string(unborn_dir.join("README.md")).unwrap(),
+        "uncommitted\n"
+    );
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // 5a. Target member's work agent disabled at plan_create -> refused.
+    agent_on(&f.primary, AgentType::Codex, false).await;
+    let disabled_create = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Disabled agent",
+            "steps": [{
+                "title": "Edit",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": f.project_id,
+                "deliverable": "change",
+                "prompt": "Fix README.md"
+            }]
+        }),
+    )
+    .await;
+    assert!(!disabled_create.ok, "disabled work agent must be refused");
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    agent_on(&f.primary, AgentType::Codex, true).await;
+
+    // 5b. Target member's work agent disabled after plan_create, before start ->
+    // step fails cleanly without falling back to primary PA or downgrading to chat.
+    let pid_disabled = create_single_step_plan(
+        &f.primary,
+        "Disabled before start",
+        json!({
+            "title": "Edit",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Fix README.md"
+        }),
+    )
+    .await;
+    agent_on(&f.primary, AgentType::Codex, false).await;
+    let err_disabled = start_plan_as_seen(&f.primary, pid_disabled).await;
+    assert!(err_disabled.is_err(), "start on disabled worker must be refused");
+    assert_eq!(plan_row(&f.primary, pid_disabled).await.state, PlanState::Draft);
+    let failed_disabled = plan_steps(&f.primary, pid_disabled).await.remove(0);
+    assert_eq!(failed_disabled.state, StepState::Pending);
+    assert!(!failed_disabled.confirmed);
+    assert!(
+        failed_disabled
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cannot verify"),
+        "{:?}",
+        failed_disabled.error
+    );
+    assert!(failed_disabled.dispatch_id.is_none());
+    assert!(failed_disabled.message_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+    agent_on(&f.primary, AgentType::Codex, true).await;
+
+    // 5c. Target member's work agent unset after plan_create -> start rejected cleanly.
+    let pid_unset = create_single_step_plan(
+        &f.primary,
+        "Unset before start",
+        json!({
+            "title": "Edit",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Fix README.md"
+        }),
+    )
+    .await;
+    unset_bot_work(&f.primary, f.worker_id).await;
+    let err_unset = start_plan_as_seen(&f.primary, pid_unset).await;
+    assert!(err_unset.is_err(), "start on unset worker must be refused");
+    assert_eq!(plan_row(&f.primary, pid_unset).await.state, PlanState::Draft);
+    let failed_unset = plan_steps(&f.primary, pid_unset).await.remove(0);
+    assert_eq!(failed_unset.state, StepState::Pending);
+    assert!(!failed_unset.confirmed);
+    assert!(failed_unset.error.is_some());
+    assert!(failed_unset.dispatch_id.is_none());
+    assert!(failed_unset.message_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // 5d. Target member deleted after plan_create (and refused on new plan_create).
+    let worker2 = worker_row(&f.primary, "TempMember").await;
+    let pid_del = create_single_step_plan(
+        &f.primary,
+        "Deleted before start",
+        json!({
+            "title": "Edit",
+            "to": worker2,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Fix README.md"
+        }),
+    )
+    .await;
+    f.primary
+        .delete_bot(
+            worker2,
+            &crate::models::personal_agent_bots::BotDeleteOptions::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    let err_del = start_plan_as_seen(&f.primary, pid_del).await;
+    assert!(err_del.is_err(), "start on deleted worker must be refused");
+    assert_eq!(plan_row(&f.primary, pid_del).await.state, PlanState::Draft);
+    let failed_del = plan_steps(&f.primary, pid_del).await.remove(0);
+    assert_eq!(failed_del.state, StepState::Pending);
+    assert!(!failed_del.confirmed);
+    assert!(
+        failed_del
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("was deleted"),
+        "{:?}",
+        failed_del.error
+    );
+    assert!(failed_del.dispatch_id.is_none());
+    assert!(failed_del.message_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    let after_del = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Target already deleted",
+            "steps": [{
+                "title": "Edit",
+                "to": worker2,
+                "mode": "task",
+                "project_id": f.project_id,
+                "deliverable": "change",
+                "prompt": "Fix README.md"
+            }]
+        }),
+    )
+    .await;
+    assert!(!after_del.ok, "targeting deleted worker must be refused");
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+}
+
+/// Switching the project checkout from `main` to `feature-x` after `plan_create`
+/// is blocked and requires explicit re-confirmation on the refreshed card:
+/// - `plan_create` captures `(base_branch="main", base_sha=main_sha, base_dirty)` onto the step
+///   and includes `base_branch` + `base_sha` in `approval_version`;
+/// - switching to `feature-x` causes `start` (with the old `main` approval_version) to refuse
+///   starting, keep the plan `Draft` and the step `Pending` + `!confirmed` with a branch-drift
+///   error, and refresh the card with `feature-x` / `feature_sha` and a new `approval_version`;
+/// - re-confirming on the refreshed card pins `WorkTaskConfig::base_branch = Some("feature-x")`
+///   and `allow_auto_merge = Some(false)`, creating the worktree cleanly from `feature-x`.
+#[tokio::test]
+async fn a_cross_assistant_step_blocks_branch_switch_after_approval_until_reconfirmed() {
+    let f = cross_assistant_task_fixture().await;
+
+    // Create `feature-x` ahead of `main`, then return checkout to `main`.
+    git_in(&f.repo_dir, &["checkout", "-q", "-b", "feature-x"]);
+    std::fs::write(f.repo_dir.join("feature.txt"), "from feature-x\n").unwrap();
+    git_in(&f.repo_dir, &["add", "-A"]);
+    git_in(&f.repo_dir, &["commit", "-q", "-m", "feature commit"]);
+    let feature_sha = git_output(&f.repo_dir, &["rev-parse", "HEAD"]);
+    assert_ne!(feature_sha, f.main_sha);
+    git_in(&f.repo_dir, &["checkout", "-q", "main"]);
+
+    // Make main checkout dirty so `base_dirty` warning metadata is also captured.
+    let untracked = f.repo_dir.join("scratch-untracked.tmp");
+    std::fs::write(&untracked, "dirty\n").unwrap();
+
+    // Plan created while project checkout is on `main`.
+    let plan_id = create_single_step_plan(
+        &f.primary,
+        "Branch switch guard",
+        json!({
+            "title": "Edit README",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Fix README.md"
+        }),
+    )
+    .await;
+
+    let (n, card_main) = plan_card(&f.primary, plan_id).await;
+    assert_eq!(card_main["plan"]["steps"][0]["base_branch"], "main");
+    assert_eq!(card_main["plan"]["steps"][0]["base_sha"], f.main_sha);
+    assert_eq!(card_main["plan"]["steps"][0]["base_dirty"], true);
+    let av_main = card_main["plan"]["approval_version"]
+        .as_str()
+        .expect("main card approval_version")
+        .to_string();
+
+    // Clean untracked file and switch project checkout to `feature-x` before launch.
+    std::fs::remove_file(&untracked).unwrap();
+    git_in(&f.repo_dir, &["checkout", "-q", "feature-x"]);
+
+    // Attempting to start with the `main` approval_version must be refused.
+    let err = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(av_main.clone()))
+        .await
+        .expect_err("branch switch after approval must block silent start");
+    assert!(
+        err.contains("main") && err.contains("feature-x"),
+        "branch drift error should name both branches: {err}"
+    );
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    let s_bounced = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s_bounced.state, StepState::Pending);
+    assert!(!s_bounced.confirmed);
+    assert_eq!(s_bounced.base_branch.as_deref(), Some("feature-x"));
+    assert_eq!(s_bounced.base_sha.as_deref(), Some(feature_sha.as_str()));
+    assert!(!s_bounced.base_dirty);
+    assert!(s_bounced
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("feature-x"));
+
+    // Refreshed card carries `feature-x`, `feature_sha`, and a new `approval_version`.
+    let (_, card_feature) = plan_card(&f.primary, plan_id).await;
+    assert_eq!(card_feature["plan"]["steps"][0]["base_branch"], "feature-x");
+    assert_eq!(card_feature["plan"]["steps"][0]["base_sha"], feature_sha);
+    let av_feature = card_feature["plan"]["approval_version"]
+        .as_str()
+        .expect("feature-x card approval_version")
+        .to_string();
+    assert_ne!(
+        av_feature, av_main,
+        "approval_version must change when base_branch/base_sha changes"
+    );
+
+    // Re-confirming on the refreshed `feature-x` card succeeds and pins `feature-x`.
+    start_plan_as_seen(&f.primary, plan_id).await.unwrap();
+    let s = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let (_, task) = until_task_worktree_ready(&f.primary, s.dispatch_id.unwrap()).await;
+
+    let task_cfg: crate::models::WorkTaskConfig =
+        serde_json::from_str(&task.config).expect("parse WorkTaskConfig");
+    assert_eq!(
+        task_cfg.base_branch.as_deref(),
+        Some("feature-x"),
+        "start_task_dispatch must pin the approved base_branch"
+    );
+    assert_eq!(
+        task_cfg.allow_auto_merge,
+        Some(false),
+        "plan-step approval must not be widened by project auto_merge"
+    );
+    assert_eq!(task.base_branch.as_deref(), Some("feature-x"));
+    assert_eq!(task.base_sha.as_deref(), Some(feature_sha.as_str()));
+
+    let (_, wt_path) = worktree_path_of_task(&f.primary, &task).await;
+    assert!(wt_path.starts_with(f.tmp.path()));
+    assert_eq!(git_output(&wt_path, &["rev-parse", "HEAD"]), feature_sha);
+    assert!(wt_path.join("feature.txt").exists());
+}
+
+/// FIX-04: Cross-assistant `mode: "session"` on a synthetic project creates
+/// 1 session dispatch bound to `project_id`, executes in the project's current
+/// checkout folder, creates 0 Kanban `work_task`s and 0 git worktrees, and
+/// preserves primary PA ownership and worker config snapshot.
+#[tokio::test]
+async fn a_cross_assistant_session_runs_in_project_checkout_without_worktree() {
+    let f = cross_assistant_task_fixture().await;
+    let primary_row = svc::get_bot(&f.primary.db.conn, f.primary.bot().await)
+        .await
+        .unwrap()
+        .unwrap();
+    let worker_row = svc::get_bot(&f.primary.db.conn, f.worker_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let plan_id = create_single_step_plan(
+        &f.primary,
+        "Cross-assistant session in checkout",
+        json!({
+            "title": "Inspect repo in checkout",
+            "to": f.worker_id,
+            "mode": "session",
+            "project_id": f.project_id,
+            "prompt": "Inspect README.md in the current checkout."
+        }),
+    )
+    .await;
+
+    let (_, card) = plan_card(&f.primary, plan_id).await;
+    assert_eq!(card["plan"]["steps"][0]["mode"], "session");
+    assert_eq!(card["plan"]["steps"][0]["project_id"], f.project_id);
+    assert!(
+        card["plan"]["steps"][0]["base_branch"].is_null(),
+        "session steps do not pin a worktree base_branch"
+    );
+
+    start_plan_as_seen(&f.primary, plan_id).await.unwrap();
+
+    // Wait for step to link dispatch and for `start_conversation_dispatch` to create the conversation.
+    let mut dispatch_id = None;
+    for _ in 0..150 {
+        let s = plan_steps(&f.primary, plan_id).await.remove(0);
+        if let Some(did) = s.dispatch_id {
+            let d = dispatch_state(&f.primary, did).await;
+            if d.conversation_id.is_some() {
+                dispatch_id = Some(did);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let dispatch_id = dispatch_id.expect("session dispatch must create a conversation");
+    let d = dispatch_state(&f.primary, dispatch_id).await;
+
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+    assert_eq!(d.mode, DispatchMode::Session);
+    assert_eq!(d.folder_id, Some(f.project_id));
+    assert_eq!(d.work_task_id, None);
+    assert_eq!(d.bot_id, Some(primary_row.id));
+    assert_ne!(d.bot_id, Some(worker_row.id));
+
+    let work = super::dispatch::work_of(&d);
+    assert_eq!(work.bot_uid, worker_row.uid);
+    assert_eq!(work.name, "DocMember");
+    assert_eq!(work.agent_type, AgentType::Codex);
+    assert_eq!(work.agent_options, f.worker_work_cfg.agent_options);
+    assert_eq!(work.instructions, "Doc member strict rule.");
+
+    // Conversation runs directly inside the project's checkout folder (not a worktree).
+    let conv_id = d.conversation_id.expect("conversation_id");
+    let conv = crate::db::service::conversation_service::get_by_id(&f.primary.db.conn, conv_id)
+        .await
+        .unwrap();
+    assert_eq!(conv.folder_id, f.project_id);
+
+    // Zero git worktrees created (only the main checkout exists).
+    let wt_list = git_output(&f.repo_dir, &["worktree", "list", "--porcelain"]);
+    let wt_count = wt_list
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count();
+    assert_eq!(wt_count, 1, "expected only main checkout, got:\n{wt_list}");
+    let child_folders = crate::db::entities::folder::Entity::find()
+        .filter(crate::db::entities::folder::Column::ParentId.eq(f.project_id))
+        .all(&f.primary.db.conn)
+        .await
+        .unwrap();
+    assert!(child_folders.is_empty(), "session must create 0 worktree folders");
+}
+
+/// FIX-04: Cross-assistant `mode: "chat"` and pure message (`mode: None`)
+/// strictly enforce their mode/project/deliverable boundaries.
+#[tokio::test]
+async fn a_cross_assistant_chat_and_pure_message_respect_boundaries() {
+    let f = cross_assistant_task_fixture().await;
+
+    // 1. `mode: "chat"` with `project_id` is refused (never binds a project).
+    let bad_chat = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Bad chat with project",
+            "steps": [{
+                "title": "Chat with project",
+                "to": f.worker_id,
+                "mode": "chat",
+                "project_id": f.project_id,
+                "prompt": "Brainstorm"
+            }]
+        }),
+    )
+    .await;
+    assert!(!bad_chat.ok, "chat with project_id must be refused");
+    assert!(bad_chat.text.contains("no project_id"), "{}", bad_chat.text);
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // 2. `mode: "chat"` without `project_id` succeeds with `folder_id == None` and 0 worktrees.
+    let chat_plan_id = create_single_step_plan(
+        &f.primary,
+        "Clean chat step",
+        json!({
+            "title": "Brainstorm",
+            "to": f.worker_id,
+            "mode": "chat",
+            "prompt": "Brainstorm naming ideas."
+        }),
+    )
+    .await;
+    start_plan_as_seen(&f.primary, chat_plan_id).await.unwrap();
+    let mut chat_did = None;
+    for _ in 0..150 {
+        let s = plan_steps(&f.primary, chat_plan_id).await.remove(0);
+        if let Some(did) = s.dispatch_id {
+            let d = dispatch_state(&f.primary, did).await;
+            if d.conversation_id.is_some() {
+                chat_did = Some(did);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let chat_d = dispatch_state(&f.primary, chat_did.expect("chat dispatch")).await;
+    assert_eq!(chat_d.mode, DispatchMode::Chat);
+    assert_eq!(chat_d.folder_id, None);
+    assert_eq!(chat_d.work_task_id, None);
+    assert_eq!(chat_d.bot_id, Some(f.primary.bot().await));
+    assert_eq!(super::dispatch::work_of(&chat_d).agent_type, AgentType::Codex);
+    let chat_conv = crate::db::service::conversation_service::get_by_id(
+        &f.primary.db.conn,
+        chat_d.conversation_id.unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_ne!(chat_conv.folder_id, f.project_id);
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // 3. Pure message (`mode: None`) with `project_id` or `deliverable` is refused.
+    let bad_msg_proj = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Bad message with project",
+            "steps": [{
+                "title": "Ask DocMember",
+                "to": f.worker_id,
+                "project_id": f.project_id,
+                "prompt": "What do you think?"
+            }]
+        }),
+    )
+    .await;
+    assert!(!bad_msg_proj.ok, "pure message with project_id must be refused");
+    assert!(
+        bad_msg_proj.text.contains("takes no project or deliverable"),
+        "{}",
+        bad_msg_proj.text
+    );
+
+    let bad_msg_deliv = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Bad message with deliverable",
+            "steps": [{
+                "title": "Ask DocMember",
+                "to": f.worker_id,
+                "deliverable": "report",
+                "prompt": "What do you think?"
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        !bad_msg_deliv.ok,
+        "pure message with deliverable must be refused"
+    );
+    assert!(
+        bad_msg_deliv.text.contains("takes no project or deliverable"),
+        "{}",
+        bad_msg_deliv.text
+    );
+
+    // 4. Pure message (`mode: None`) without project/deliverable sends a message
+    // (0 new dispatches, 0 work_tasks) and completes ONLY when the target replies.
+    let msg_plan_out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Pure message step",
+            "steps": [{
+                "title": "Ask DocMember",
+                "to": f.worker_id,
+                "prompt": "Share your summary of the release checklist."
+            }]
+        }),
+    )
+    .await;
+    assert!(msg_plan_out.ok, "{}", msg_plan_out.text);
+    let msg_plan_id = msg_plan_out.data["plan"]["id"].as_i64().unwrap() as i32;
+    if plan_row(&f.primary, msg_plan_id).await.state == PlanState::Draft {
+        start_plan_as_seen(&f.primary, msg_plan_id).await.unwrap();
+    }
+    let s_msg = until_step(&f.primary, msg_plan_id, 1, StepState::Running).await;
+    let mid = s_msg.message_id.expect("pure message step must link message_id");
+    assert!(s_msg.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 1, "no dispatch created for pure message");
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Before reply: stays Running.
+    f.primary.plan_tick().await;
+    assert_eq!(
+        plan_steps(&f.primary, msg_plan_id).await[0].state,
+        StepState::Running
+    );
+
+    // Worker replies -> step and plan complete cleanly.
+    let worker_engine = f.host.engine_for(Some(f.worker_id)).await.unwrap();
+    let reply_out = say(
+        &worker_engine,
+        json!({ "reply_to": format!("m{mid}"), "text": "Checklist verified: all green." }),
+    )
+    .await;
+    assert!(reply_out.ok, "{}", reply_out.text);
+    let s_done = until_step(&f.primary, msg_plan_id, 1, StepState::Done).await;
+    f.primary.plan_tick().await;
+    assert!(
+        s_done
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Checklist verified"),
+        "{:?}",
+        s_done.result
+    );
+    assert_eq!(plan_row(&f.primary, msg_plan_id).await.state, PlanState::Done);
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+}
+
+/// FIX-04: Task control lifecycle covers pause (`stop_plan`), stop (`cancel_step`),
+/// manual takeover (`HandedOver`), retry (`plan_update` retry + fresh approval),
+/// reassign (`plan_update` to worker2), follow-up on original dispatch without
+/// creating a second `WorkTask`, and restart reconciliation without double-dispatch.
+#[tokio::test]
+async fn a_cross_assistant_task_control_covers_pause_stop_retry_reassign_followup_takeover_and_reconcile() {
+    let f = cross_assistant_task_fixture().await;
+
+    // Add a second worker with distinct work config for reassignment.
+    let worker2_id = worker_row(&f.primary, "ReviewMember").await;
+    let worker2_cfg = work_config_with_options(
+        AgentType::ClaudeCode,
+        "plan",
+        "Plan",
+        &[("model", "Model", "claude-opus-4")],
+    );
+    save_bot_work(
+        &f.primary,
+        worker2_id,
+        &worker2_cfg,
+        Some("Review member rule."),
+    )
+    .await;
+
+    // Create a 2-step cross-assistant task plan (step 2 depends on step 1).
+    let out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Control plane suite",
+            "steps": [
+                {
+                    "title": "Step 1 edit",
+                    "to": f.worker_id,
+                    "mode": "task",
+                    "project_id": f.project_id,
+                    "deliverable": "change",
+                    "prompt": "Update README.md"
+                },
+                {
+                    "title": "Step 2 verify",
+                    "to": f.worker_id,
+                    "mode": "task",
+                    "project_id": f.project_id,
+                    "deliverable": "report",
+                    "prompt": "Verify README.md",
+                    "depends_on": [1]
+                }
+            ]
+        }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let plan_id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n, card0) = plan_card(&f.primary, plan_id).await;
+    let av_worker1_step1 = card0["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("step 1 av")
+        .to_string();
+
+    // Start plan -> step 1 runs, step 2 waits on step 1.
+    start_plan_as_seen(&f.primary, plan_id).await.unwrap();
+    let s1 = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let d1_id = s1.dispatch_id.unwrap();
+    let (_, task1) = until_task_worktree_ready(&f.primary, d1_id).await;
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 1);
+
+    // 1. Pause future dispatches (`stop_plan`) & 2. Stop current execution (`cancel_step:1`).
+    f.primary.act_on_notice(n.id, "stop").await.unwrap();
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Stopped);
+    let s2_stopped = plan_steps(&f.primary, plan_id).await.remove(1);
+    assert_eq!(s2_stopped.state, StepState::Stopped);
+    assert!(s2_stopped.dispatch_id.is_none());
+
+    f.primary.act_on_notice(n.id, "cancel_step:1").await.unwrap();
+    assert_eq!(plan_steps(&f.primary, plan_id).await[0].state, StepState::Canceled);
+    assert_eq!(dispatch_state(&f.primary, d1_id).await.state, DispatchState::Canceled);
+    assert_eq!(
+        crate::db::service::work_task_service::get_model(&f.primary.db.conn, task1.id)
+            .await
+            .unwrap()
+            .status,
+        WorkTaskStatus::Canceled
+    );
+    // Step 2 never started.
+    assert!(plan_steps(&f.primary, plan_id).await[1].dispatch_id.is_none());
+
+    // 3. Retry step 1 via `plan_update` -> requires fresh approval for cross-assistant step.
+    let retry_out = call(
+        &f.primary,
+        "plan_update",
+        json!({ "plan_id": plan_id, "steps": [{ "id": 1, "retry": true }] }),
+    )
+    .await;
+    assert!(retry_out.ok, "{}", retry_out.text);
+    let s1_retry = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s1_retry.state, StepState::Pending);
+    assert!(!s1_retry.confirmed, "retried cross-assistant step must require fresh approval");
+    assert!(s1_retry.dispatch_id.is_none());
+
+    // Resume plan (start) -> confirms pending steps and dispatches step 1 once.
+    start_plan_as_seen(&f.primary, plan_id).await.unwrap();
+    let s1_run2 = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let d2_id = s1_run2.dispatch_id.unwrap();
+    assert_ne!(d2_id, d1_id);
+    let (_, task2) = until_task_worktree_ready(&f.primary, d2_id).await;
+    assert_eq!(count_dispatches(&f.primary).await, 2);
+    assert_eq!(count_work_tasks(&f.primary).await, 2);
+
+    // 4. Follow-up on original dispatch (`dispatch_followup`) appends to existing dispatch
+    // without creating a second `WorkTask`.
+    crate::db::entities::work_task::Entity::update_many()
+        .filter(crate::db::entities::work_task::Column::Id.eq(task2.id))
+        .col_expr(
+            crate::db::entities::work_task::Column::Status,
+            sea_orm::sea_query::Expr::value(WorkTaskStatus::Review),
+        )
+        .exec(&f.primary.db.conn)
+        .await
+        .unwrap();
+    f.primary.sync_task_dispatch(d2_id).await;
+    let tasks_before_followup = count_work_tasks(&f.primary).await;
+    let run_seq_before = crate::db::service::work_task_service::get_model(&f.primary.db.conn, task2.id)
+        .await
+        .unwrap()
+        .run_seq;
+    let fu_out = call(
+        &f.primary,
+        "dispatch_followup",
+        json!({
+            "dispatch_id": d2_id,
+            "message": "Also verify markdown links.",
+            "intent": "revise"
+        }),
+    )
+    .await;
+    assert!(fu_out.ok, "{}", fu_out.text);
+    assert_eq!(
+        count_work_tasks(&f.primary).await,
+        tasks_before_followup,
+        "dispatch_followup must reuse the existing WorkTask"
+    );
+    assert_eq!(
+        dispatch_state(&f.primary, d2_id).await.work_task_id,
+        Some(task2.id)
+    );
+    let task2_after_fu =
+        crate::db::service::work_task_service::get_model(&f.primary.db.conn, task2.id)
+            .await
+            .unwrap();
+    assert!(
+        task2_after_fu.run_seq > run_seq_before,
+        "follow-up should advance run_seq on the existing task"
+    );
+
+    // 5. Manual takeover (`DispatchState::HandedOver`) settles step 1 as Canceled and pauses auto-input.
+    svc::update_dispatch(
+        &f.primary.db.conn,
+        d2_id,
+        None,
+        svc::DispatchWrite {
+            state: Some(DispatchState::HandedOver),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    f.primary.plan_dispatch_moved(d2_id).await;
+    let s1_handed = until_step(&f.primary, plan_id, 1, StepState::Canceled).await;
+    assert!(
+        s1_handed
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("took its conversation over"),
+        "{:?}",
+        s1_handed.error
+    );
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Stuck);
+    assert!(plan_steps(&f.primary, plan_id).await[1].dispatch_id.is_none());
+
+    // 6. Reassign step 1 to `worker2` -> updates `work_snapshot` & `approval_version`,
+    // refuses stale `worker1` approval_version, and runs on `worker2`'s config once confirmed.
+    let reassign_out = call(
+        &f.primary,
+        "plan_update",
+        json!({ "plan_id": plan_id, "steps": [{ "id": 1, "to": worker2_id }] }),
+    )
+    .await;
+    assert!(reassign_out.ok, "{}", reassign_out.text);
+    let s1_reassigned = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s1_reassigned.state, StepState::Pending);
+    assert_eq!(s1_reassigned.target_id, worker2_id);
+    assert!(!s1_reassigned.confirmed);
+    assert!(s1_reassigned.dispatch_id.is_none());
+
+    let (_, card_reassigned) = plan_card(&f.primary, plan_id).await;
+    assert_eq!(card_reassigned["plan"]["steps"][0]["agent_type"], "claude_code");
+    assert_eq!(card_reassigned["plan"]["steps"][0]["work_model"], "claude-opus-4");
+    let av_worker2_step1 = card_reassigned["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("reassigned step 1 av")
+        .to_string();
+    assert_ne!(av_worker2_step1, av_worker1_step1);
+
+    // Stale worker1 approval_version must be rejected.
+    let stale_confirm = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(av_worker1_step1))
+        .await;
+    assert!(stale_confirm.is_err(), "stale approval_version must be rejected after reassign");
+
+    // Fresh worker2 approval_version dispatches on worker2's config.
+    f.primary
+        .act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(av_worker2_step1))
+        .await
+        .unwrap();
+    let s1_run3 = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let d3_id = s1_run3.dispatch_id.unwrap();
+    let (_, _task3) = until_task_worktree_ready(&f.primary, d3_id).await;
+    let d3 = dispatch_state(&f.primary, d3_id).await;
+    let d3_work = super::dispatch::work_of(&d3);
+    assert_eq!(d3_work.name, "ReviewMember");
+    assert_eq!(d3_work.agent_type, AgentType::ClaudeCode);
+    assert_eq!(d3_work.instructions, "Review member rule.");
+
+    // 7. Restart reconciliation: interrupted dispatch checks receipt and does NOT blindly double-dispatch.
+    let dispatches_before_restart = count_dispatches(&f.primary).await;
+    let tasks_before_restart = count_work_tasks(&f.primary).await;
+    svc::update_dispatch(
+        &f.primary.db.conn,
+        d3_id,
+        None,
+        svc::DispatchWrite {
+            state: Some(DispatchState::Interrupted),
+            error: Some(Some("process exited mid-run".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let restarted_host = EngineHost::new_for_test(
+        crate::db::AppDatabase {
+            conn: f.primary.db.conn.clone(),
+        },
+        f.tmp.path().to_path_buf(),
+    );
+    let restarted = restarted_host.primary();
+    restarted.set_task_engine_for_test(f.task_engine.clone());
+    restarted.plan_tick().await;
+
+    assert_eq!(
+        count_dispatches(&restarted).await,
+        dispatches_before_restart,
+        "restart reconciliation must not blindly double-dispatch an interrupted step"
+    );
+    assert_eq!(
+        count_work_tasks(&restarted).await,
+        tasks_before_restart,
+        "restart reconciliation must not create duplicate work tasks"
+    );
+    let s1_after_restart = plan_steps(&restarted, plan_id).await.remove(0);
+    assert!(
+        matches!(s1_after_restart.state, StepState::Failed | StepState::Running),
+        "interrupted step must reconcile cleanly from its dispatch receipt: {:?}",
+        s1_after_restart.state
+    );
+    assert_eq!(s1_after_restart.dispatch_id, Some(d3_id));
 }
 
 /// A config changed between the owner's approval and the step's start is
@@ -21210,7 +22860,11 @@ async fn a_work_config_changed_after_approval_is_not_started_on_until_confirmed_
     .await;
     assert!(out.ok, "{}", out.text);
     let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
-    let (n, _) = plan_card(&primary, id).await;
+    let (n, card_a) = plan_card(&primary, id).await;
+    let av_a = card_a["plan"]["approval_version"]
+        .as_str()
+        .expect("card A approval_version")
+        .to_string();
     // Approved on Codex; its work is moved to Claude Code before it starts.
     svc::save_bot(
         &primary.db.conn,
@@ -21222,16 +22876,13 @@ async fn a_work_config_changed_after_approval_is_not_started_on_until_confirmed_
     )
     .await
     .unwrap();
-    primary.act_on_notice(n.id, "start").await.unwrap();
+    let stale = primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(av_a))
+        .await;
+    assert!(stale.is_err(), "stale start after config drift must be rejected");
+    assert_eq!(plan_row(&primary, id).await.state, PlanState::Draft);
     // Not started on the new config: put back, waiting, and said why.
-    let mut s = plan_steps(&primary, id).await.remove(0);
-    for _ in 0..200 {
-        if s.error.is_some() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        s = plan_steps(&primary, id).await.remove(0);
-    }
+    let s = plan_steps(&primary, id).await.remove(0);
     assert!(
         s.error
             .as_deref()
@@ -21244,11 +22895,2262 @@ async fn a_work_config_changed_after_approval_is_not_started_on_until_confirmed_
     assert!(!s.confirmed);
     assert!(s.dispatch_id.is_none());
     assert!(s.message_id.is_none());
-    // Their word on the new config lets it go, on that config.
-    primary.act_on_notice(n.id, "confirm:1").await.unwrap();
+    // Their word on the new config (refreshed card approval_version) lets it go, on that config.
+    start_plan_as_seen(&primary, id).await.unwrap();
     let s = until_step(&primary, id, 1, StepState::Running).await;
     let d = dispatch_state(&primary, s.dispatch_id.unwrap()).await;
     assert_eq!(super::dispatch::work_of(&d).agent_type, AgentType::ClaudeCode);
+}
+
+#[tokio::test]
+async fn a_work_config_changed_after_approval_blocks_stale_single_step_confirm_and_dual_client_requests() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg_a = codex_gpt53_cfg();
+    let cfg_b = claude_opus4_cfg();
+    save_bot_work(&primary, w, &cfg_a, Some("TOP_SECRET_ALPHA_RULE")).await;
+
+    let id = create_single_step_plan(
+        &primary,
+        "Stale confirm guard",
+        json!({ "title": "Do it", "to": w, "mode": "chat", "prompt": "Do the thing." }),
+    )
+    .await;
+
+    // Move plan to Running while step 1 still awaits single-step confirm on config A.
+    psvc::update(
+        &primary.db.conn,
+        id,
+        Some(&[PlanState::Draft]),
+        psvc::PlanWrite {
+            state: Some(PlanState::Running),
+            started_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (n, card_a) = plan_card(&primary, id).await;
+    assert_eq!(card_a["plan"]["steps"][0]["agent_type"], "codex");
+    assert_eq!(card_a["plan"]["steps"][0]["work_model"], "gpt-5.3-codex");
+    let hash_a = card_a["plan"]["steps"][0]["work_snapshot_hash"]
+        .as_str()
+        .expect("card A must carry work_snapshot_hash")
+        .to_string();
+    let av_a = card_a["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("card A must carry approval_version")
+        .to_string();
+    assert!(
+        !card_a.to_string().contains("TOP_SECRET_ALPHA_RULE"),
+        "card must never leak work_instructions"
+    );
+
+    // Config changes A -> B before the owner clicks confirm:1.
+    save_bot_work(&primary, w, &cfg_b, Some("TOP_SECRET_BETA_RULE")).await;
+
+    // Case 1: stale single-step confirm (no explicit token) MUST be rejected and bounce step 1.
+    let stale_no_token = primary.act_on_notice(n.id, "confirm:1").await;
+    assert!(
+        stale_no_token.is_err(),
+        "stale confirm:1 without approval_version must be rejected"
+    );
+    let s = plan_steps(&primary, id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed);
+    assert!(s.dispatch_id.is_none());
+    assert!(
+        s.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("config has changed"),
+        "{:?}",
+        s.error
+    );
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    // Card refreshed with B's metadata, fresh hash & approval_version, and safe change summary (no instructions leak).
+    let (_, card_b) = plan_card(&primary, id).await;
+    assert_eq!(card_b["plan"]["steps"][0]["agent_type"], "claude_code");
+    assert_eq!(card_b["plan"]["steps"][0]["work_model"], "claude-opus-4");
+    let hash_b = card_b["plan"]["steps"][0]["work_snapshot_hash"]
+        .as_str()
+        .expect("refreshed card B must carry work_snapshot_hash")
+        .to_string();
+    let av_b = card_b["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("refreshed card B must carry approval_version")
+        .to_string();
+    assert_ne!(hash_b, hash_a);
+    assert_ne!(av_b, av_a);
+    let summary = card_b["plan"]["steps"][0]["work_change_summary"]
+        .as_str()
+        .expect("refreshed card must carry work_change_summary");
+    assert!(summary.contains("Codex") && summary.contains("Claude Code"), "{summary}");
+    assert!(
+        summary.contains("gpt-5.3-codex") && summary.contains("claude-opus-4"),
+        "{summary}"
+    );
+    let card_b_str = card_b.to_string();
+    assert!(!card_b_str.contains("TOP_SECRET_ALPHA_RULE"));
+    assert!(!card_b_str.contains("TOP_SECRET_BETA_RULE"));
+
+    // Case 2: Client 1 sends stale approval_version = AV(A) after Client 2 refreshed card to B.
+    let stale_token = primary
+        .act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(av_a.clone()))
+        .await;
+    assert!(
+        stale_token.is_err(),
+        "stale client sending AV(A) after refresh to B must be rejected"
+    );
+    let s = plan_steps(&primary, id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed);
+    assert!(s.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    // Case 3: Fresh confirm with AV(B) succeeds exactly once; concurrent & duplicate confirms fail.
+    let (r1, r2) = tokio::join!(
+        primary.act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(av_b.clone())),
+        primary.act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(av_b.clone())),
+    );
+    let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+    assert_eq!(ok_count, 1, "exactly one concurrent confirm must succeed: r1={r1:?}, r2={r2:?}");
+    let dup = primary
+        .act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(av_b))
+        .await;
+    assert!(dup.is_err(), "duplicate confirm:1 must be rejected");
+
+    let s = wait_for_step(&primary, id, 1, |s| s.dispatch_id.is_some()).await;
+    assert_eq!(count_dispatches(&primary).await, 1);
+    let d = dispatch_state(&primary, s.dispatch_id.expect("step 1 dispatch_id")).await;
+    assert_eq!(super::dispatch::work_of(&d).agent_type, AgentType::ClaudeCode);
+}
+
+#[tokio::test]
+async fn a_work_config_changed_after_approval_blocks_resume_from_stopped_and_read_failure() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg_a = codex_gpt53_cfg();
+    let cfg_b = claude_opus4_cfg();
+    save_bot_work(&primary, w, &cfg_a, None).await;
+
+    // Part A: Whole-plan start from Stopped (pause & resume) after config changed A -> B.
+    let out = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Pause and resume", "steps": [
+            { "title": "First", "to": "self", "mode": "chat", "prompt": "Step one." },
+            { "title": "Second", "to": w, "mode": "chat", "prompt": "Step two.", "depends_on": [1] }
+        ] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n, _) = plan_card(&primary, id).await;
+    start_plan_as_seen(&primary, id).await.unwrap();
+    let s1 = wait_for_step(&primary, id, 1, |s| s.dispatch_id.is_some()).await;
+    assert!(s1.dispatch_id.is_some());
+    assert_eq!(count_dispatches(&primary).await, 1);
+
+    // Pause the plan before step 2 starts; finish step 1 while paused.
+    primary.act_on_notice(n.id, "stop").await.unwrap();
+    assert_eq!(plan_row(&primary, id).await.state, PlanState::Stopped);
+    let steps = plan_steps(&primary, id).await;
+    assert_eq!(steps[1].state, StepState::Stopped);
+    assert!(steps[1].confirmed);
+    psvc::update_step(
+        &primary.db.conn,
+        steps[0].id,
+        None,
+        psvc::StepWrite {
+            state: Some(StepState::Done),
+            ended_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (_, card_stopped_a) = plan_card(&primary, id).await;
+    let av_stopped_a = card_stopped_a["plan"]["approval_version"]
+        .as_str()
+        .expect("stopped card approval_version")
+        .to_string();
+
+    // Change worker config A -> B while paused, then attempt resume with stale AV(A).
+    save_bot_work(&primary, w, &cfg_b, None).await;
+    let stale_resume = primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(av_stopped_a))
+        .await;
+    assert!(
+        stale_resume.is_err(),
+        "stale resume from Stopped after config drift must be rejected"
+    );
+    assert_eq!(plan_row(&primary, id).await.state, PlanState::Stopped);
+
+    // Step 2 must NOT start on B; it bounces to !confirmed with reason.
+    let s2 = plan_steps(&primary, id).await.remove(1);
+    assert_eq!(s2.state, StepState::Stopped);
+    assert!(!s2.confirmed);
+    assert!(s2.dispatch_id.is_none());
+    assert!(
+        s2.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("config has changed"),
+        "{:?}",
+        s2.error
+    );
+    assert_eq!(count_dispatches(&primary).await, 1);
+
+    let (_, card_resumed) = plan_card(&primary, id).await;
+    assert_eq!(card_resumed["plan"]["steps"][1]["agent_type"], "claude_code");
+    start_plan_as_seen(&primary, id).await.unwrap();
+    let s2_run = wait_for_step(&primary, id, 2, |s| s.dispatch_id.is_some()).await;
+    let d2 = dispatch_state(&primary, s2_run.dispatch_id.expect("step 2 dispatch_id")).await;
+    assert_eq!(super::dispatch::work_of(&d2).agent_type, AgentType::ClaudeCode);
+    assert_eq!(count_dispatches(&primary).await, 2);
+
+    // Part B: Unreadable/unavailable target bot config during start and confirm:1.
+    let id2 = create_single_step_plan(
+        &primary,
+        "Unreadable config",
+        json!({ "title": "Need worker", "to": w, "mode": "chat", "prompt": "Run work." }),
+    )
+    .await;
+    let (n2, card2) = plan_card(&primary, id2).await;
+    let av2 = card2["plan"]["approval_version"]
+        .as_str()
+        .expect("plan 2 approval_version")
+        .to_string();
+    let step_av2 = card2["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("plan 2 step approval_version")
+        .to_string();
+
+    // Disable worker's work agent before start -> rejected, stays Draft.
+    agent_on(&primary, AgentType::ClaudeCode, false).await;
+    let err_start_disabled = primary
+        .act_on_notice_with_approval_version(n2.id, "start", None, Some(av2))
+        .await;
+    assert!(
+        err_start_disabled.is_err(),
+        "start on disabled work agent must be rejected"
+    );
+    assert_eq!(plan_row(&primary, id2).await.state, PlanState::Draft);
+    let st = plan_steps(&primary, id2).await.remove(0);
+    assert_eq!(st.state, StepState::Pending);
+    assert!(!st.confirmed);
+    assert!(st.dispatch_id.is_none());
+    assert!(st.error.is_some(), "must record reason when config cannot be read");
+    assert_eq!(count_dispatches(&primary).await, 2);
+
+    // confirm:1 while disabled must also be rejected and retain Pending + !confirmed.
+    let err_disabled = primary
+        .act_on_notice_with_approval_version(n2.id, "confirm:1", None, Some(step_av2.clone()))
+        .await;
+    assert!(err_disabled.is_err(), "confirm:1 on disabled work agent must fail");
+    let st = plan_steps(&primary, id2).await.remove(0);
+    assert_eq!(st.state, StepState::Pending);
+    assert!(!st.confirmed);
+    assert!(st.dispatch_id.is_none());
+    assert!(st.error.is_some());
+    assert_eq!(count_dispatches(&primary).await, 2);
+
+    // Re-enable agent, then unset worker's work agent columns in DB; confirm:1 must fail.
+    agent_on(&primary, AgentType::ClaudeCode, true).await;
+    unset_bot_work(&primary, w).await;
+    let err_unset = primary
+        .act_on_notice_with_approval_version(n2.id, "confirm:1", None, Some(step_av2))
+        .await;
+    assert!(err_unset.is_err(), "confirm:1 on unset work agent must fail");
+    let st = plan_steps(&primary, id2).await.remove(0);
+    assert_eq!(st.state, StepState::Pending);
+    assert!(!st.confirmed);
+    assert!(st.dispatch_id.is_none());
+    assert!(st.error.is_some());
+    assert_eq!(count_dispatches(&primary).await, 2);
+}
+
+#[tokio::test]
+async fn a_work_config_changed_after_approval_handles_missing_snapshot_and_preserves_self_and_message() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg_a = codex_gpt53_cfg();
+    save_bot_work(&primary, w, &cfg_a, None).await;
+
+    let out = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Legacy missing snapshot", "steps": [
+            { "title": "Own chat", "to": "self", "mode": "chat", "prompt": "Run self chat." },
+            { "title": "Ask worker", "to": w, "prompt": "Just a pure message." },
+            { "title": "Legacy cross", "to": w, "mode": "chat", "prompt": "Cross-assistant work." }
+        ] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+
+    // Clear work_snapshot on step 3 to simulate a pre-migration cross-assistant row.
+    let steps = plan_steps(&primary, id).await;
+    assert_eq!(steps[0].work_snapshot, None);
+    assert_eq!(steps[1].work_snapshot, None);
+    assert!(steps[2].work_snapshot.is_some());
+    {
+        use sea_orm::ConnectionTrait;
+        primary
+            .db
+            .conn
+            .execute_unprepared(&format!(
+                "UPDATE personal_agent_plan_step SET work_snapshot = NULL WHERE id = {}",
+                steps[2].id
+            ))
+            .await
+            .unwrap();
+    }
+
+    // Legacy missing-snapshot step must not fabricate historical agent defaults before bounce.
+    let view_before = primary.plan_view(id).await.unwrap();
+    assert_eq!(view_before.steps[2].agent_type, None);
+    assert_eq!(view_before.steps[2].work_model, None);
+    assert_eq!(view_before.steps[2].work_snapshot_hash, None);
+    assert_eq!(view_before.steps[2].approval_version, None);
+    assert_eq!(view_before.approval_version, None);
+
+    // Attempt to start without approval_version: MUST be rejected, plan stays Draft,
+    // step 3 records missing-snapshot error so refreshed card shows live candidate config.
+    let (n, _) = plan_card(&primary, id).await;
+    let err_missing = primary.act_on_notice(n.id, "start").await;
+    assert!(
+        err_missing.is_err(),
+        "start with missing approval_version on legacy null-snapshot plan must be rejected"
+    );
+    assert_eq!(plan_row(&primary, id).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    let s3 = plan_steps(&primary, id).await.remove(2);
+    assert_eq!(s3.state, StepState::Pending);
+    assert!(!s3.confirmed);
+    assert!(s3.dispatch_id.is_none());
+    assert!(
+        s3.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("no recorded work config snapshot"),
+        "{:?}",
+        s3.error
+    );
+
+    // Refreshed card now offers live config + hash + approval_version; starting with refreshed
+    // plan approval_version runs step 1 (self), step 2 (pure message), and step 3 (cross-assistant).
+    let (_, card_after) = plan_card(&primary, id).await;
+    assert_eq!(card_after["plan"]["steps"][2]["agent_type"], "codex");
+    assert_eq!(card_after["plan"]["steps"][2]["work_model"], "gpt-5.3-codex");
+    assert!(card_after["plan"]["steps"][2]["work_snapshot_hash"].as_str().is_some());
+    assert!(card_after["plan"]["approval_version"].as_str().is_some());
+
+    start_plan_as_seen(&primary, id).await.unwrap();
+    let s1 = wait_for_step(&primary, id, 1, |s| s.dispatch_id.is_some()).await;
+    let s2 = wait_for_step(&primary, id, 2, |s| s.message_id.is_some()).await;
+    let s3_run = wait_for_step(&primary, id, 3, |s| s.dispatch_id.is_some()).await;
+    assert!(s1.dispatch_id.is_some(), "self step must dispatch normally: {s1:?}");
+    assert!(s2.message_id.is_some(), "pure message step must send normally: {s2:?}");
+    assert!(s2.dispatch_id.is_none());
+    assert!(s3_run.work_snapshot.is_some());
+    let d3 = dispatch_state(&primary, s3_run.dispatch_id.expect("step 3 dispatch_id")).await;
+    assert_eq!(super::dispatch::work_of(&d3).agent_type, AgentType::Codex);
+    // Only 2 dispatches total: step 1 (self) + step 3 (cross-assistant). Step 2 is a pure message.
+    assert_eq!(count_dispatches(&primary).await, 2);
+}
+
+#[tokio::test]
+async fn a_work_config_corrupt_pre_dispatch_snapshot_hides_metadata_and_bounces_before_launch() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg = codex_gpt53_cfg();
+    save_bot_work(&primary, w, &cfg, None).await;
+
+    let id = create_single_step_plan(
+        &primary,
+        "Corrupt pre-dispatch snapshot",
+        json!({ "title": "Do it", "to": w, "mode": "chat", "prompt": "Do the thing." }),
+    )
+    .await;
+    let step = plan_steps(&primary, id).await.remove(0);
+
+    // Corrupt step.work_snapshot directly in DB.
+    {
+        use sea_orm::ConnectionTrait;
+        primary
+            .db
+            .conn
+            .execute_unprepared(&format!(
+                "UPDATE personal_agent_plan_step SET work_snapshot = '{{corrupt_json' WHERE id = {}",
+                step.id
+            ))
+            .await
+            .unwrap();
+    }
+
+    // step_view must NOT emit work_snapshot_hash, approval_version, or fabricate agent_type/work_model.
+    let view_before = primary.plan_view(id).await.unwrap();
+    assert_eq!(view_before.steps[0].agent_type, None);
+    assert_eq!(view_before.steps[0].work_model, None);
+    assert_eq!(view_before.steps[0].work_snapshot_hash, None);
+    assert_eq!(view_before.steps[0].approval_version, None);
+    assert_eq!(view_before.approval_version, None);
+
+    // Starting the plan must NOT dispatch with the corrupt snapshot; start_plan rejects
+    // and bounces step 1 with a clear error about the invalid snapshot while staying Draft.
+    let (n, _) = plan_card(&primary, id).await;
+    let err_corrupt = primary.act_on_notice(n.id, "start").await;
+    assert!(
+        err_corrupt.is_err(),
+        "corrupt pre-dispatch snapshot must be rejected on start"
+    );
+    assert_eq!(plan_row(&primary, id).await.state, PlanState::Draft);
+    let s = plan_steps(&primary, id).await.remove(0);
+    assert_eq!(s.state, StepState::Pending);
+    assert!(!s.confirmed);
+    assert!(s.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&primary).await, 0);
+    let err = s.error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("invalid") || err.contains("corrupt"),
+        "expected clear corrupt-snapshot error, got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_work_config_corrupt_dispatched_snapshot_does_not_fabricate_claude_code() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg = codex_gpt53_cfg();
+    save_bot_work(&primary, w, &cfg, None).await;
+
+    let id = create_single_step_plan(
+        &primary,
+        "Corrupt dispatched snapshot",
+        json!({ "title": "Do it", "to": w, "mode": "chat", "prompt": "Do the thing." }),
+    )
+    .await;
+    start_plan_as_seen(&primary, id).await.unwrap();
+
+    let s = wait_for_step(&primary, id, 1, |s| s.dispatch_id.is_some()).await;
+    let dispatch_id = s.dispatch_id.expect("step must have dispatch_id");
+
+    // Sanity check before corruption: real snapshot shows Codex + gpt-5.3-codex.
+    let view_ok = primary.plan_view(id).await.unwrap();
+    assert_eq!(view_ok.steps[0].agent_type, Some(AgentType::Codex));
+    assert_eq!(
+        view_ok.steps[0].work_model.as_deref(),
+        Some("gpt-5.3-codex")
+    );
+
+    // Corrupt personal_agent_dispatch.work_snapshot directly in DB.
+    {
+        use sea_orm::ConnectionTrait;
+        primary
+            .db
+            .conn
+            .execute_unprepared(&format!(
+                "UPDATE personal_agent_dispatch SET work_snapshot = '{{corrupt_json' WHERE id = {dispatch_id}"
+            ))
+            .await
+            .unwrap();
+    }
+
+    // step_view must return agent_type: None and work_model: None (never fabricated ClaudeCode).
+    let view_corrupt = primary.plan_view(id).await.unwrap();
+    assert_eq!(view_corrupt.steps[0].agent_type, None);
+    assert_eq!(view_corrupt.steps[0].work_model, None);
+}
+
+/// Start a 2-step plan where step 1 is a cross-assistant `task` step (with the
+/// given deliverable) and step 2 depends on step 1, waiting until step 1 has a
+/// linked dispatch and ready worktree.
+async fn start_two_step_task_plan(
+    f: &CrossAssistantTaskFixture,
+    title: &str,
+    deliverable: &str,
+) -> (
+    i32,
+    crate::db::entities::personal_agent_dispatch::Model,
+    work_task_entity::Model,
+) {
+    let out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": title,
+            "steps": [
+                {
+                    "title": "Step one task",
+                    "to": f.worker_id,
+                    "mode": "task",
+                    "project_id": f.project_id,
+                    "deliverable": deliverable,
+                    "prompt": "Carry out step one.",
+                    "done_when": "Step one deliverable lands."
+                },
+                {
+                    "title": "Step two follow-up",
+                    "to": "self",
+                    "mode": "chat",
+                    "prompt": "Proceed after step one.",
+                    "depends_on": [1]
+                }
+            ]
+        }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let plan_id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    start_plan_as_seen(&f.primary, plan_id).await.unwrap();
+    let s1 = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let did = s1.dispatch_id.expect("step 1 dispatch_id");
+    let (d, task) = until_task_worktree_ready(&f.primary, did).await;
+    (plan_id, d, task)
+}
+
+#[tokio::test]
+async fn a_task_step_with_missing_evidence_does_not_complete_or_advance_dependents() {
+    use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, Set};
+
+    let f = cross_assistant_task_fixture().await;
+
+    // Case A (Unbound): `task/change` dispatch has `work_task_id: None` in
+    // `Review` and then `Completed`. Must NOT complete step 1, must NOT start
+    // dependent step 2, must NOT duplicate step 1 dispatch, and must record a
+    // clear recheck error.
+    {
+        let (plan_id, d, _task) =
+            start_two_step_task_plan(&f, "Missing evidence: unbound", "change").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.clone().into();
+        dm.work_task_id = Set(None);
+        dm.state = Set(DispatchState::Review);
+        dm.result_excerpt = Set(Some("claimed done in review".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(
+            steps[0].state,
+            StepState::Failed,
+            "unbound task/change in Review must fail instead of completing: {:?}",
+            steps[0]
+        );
+        let err = steps[0].error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("not bound") && err.contains("recheck"),
+            "expected unbound recheck error, got: {err:?}"
+        );
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+
+        // Now test `Completed` while still unbound (both from Running and idempotent Failed).
+        psvc::update_step(
+            &f.primary.db.conn,
+            steps[0].id,
+            None,
+            psvc::StepWrite {
+                state: Some(StepState::Running),
+                error: Some(None),
+                ended_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let d_now = dispatch_state(&f.primary, d.id).await;
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d_now.into();
+        dm.state = Set(DispatchState::Completed);
+        dm.result_excerpt = Set(Some("claimed done in completed".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(
+            steps[0].state,
+            StepState::Failed,
+            "unbound task/change in Completed must fail instead of completing: {:?}",
+            steps[0]
+        );
+        let err = steps[0].error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("not bound") && err.contains("recheck"),
+            "expected unbound recheck error, got: {err:?}"
+        );
+        assert_eq!(steps[0].attempt, 1);
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+    }
+
+    // Case B (Deleted): `work_task_id: Some(tid)` pointing to a soft-deleted
+    // task (Review) and then hard-deleted task (Completed).
+    {
+        let (plan_id, d, task) =
+            start_two_step_task_plan(&f, "Missing evidence: deleted", "change").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        // Subcase B1: soft-deleted work_task + dispatch Review.
+        let mut tm: work_task_entity::ActiveModel = task.clone().into();
+        tm.deleted_at = Set(Some(super::clock::now()));
+        tm.update(&f.primary.db.conn).await.unwrap();
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.clone().into();
+        dm.state = Set(DispatchState::Review);
+        dm.result_excerpt = Set(Some("soft deleted".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(
+            steps[0].state,
+            StepState::Failed,
+            "soft-deleted task/change in Review must fail: {:?}",
+            steps[0]
+        );
+        let err = steps[0].error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("deleted") && err.contains("recheck"),
+            "expected deleted recheck error, got: {err:?}"
+        );
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+
+        // Subcase B2: hard-deleted work_task + dispatch Completed.
+        work_task_entity::Entity::delete_by_id(task.id)
+            .exec(&f.primary.db.conn)
+            .await
+            .unwrap();
+        psvc::update_step(
+            &f.primary.db.conn,
+            steps[0].id,
+            None,
+            psvc::StepWrite {
+                state: Some(StepState::Running),
+                error: Some(None),
+                ended_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let d_now = dispatch_state(&f.primary, d.id).await;
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d_now.into();
+        dm.state = Set(DispatchState::Completed);
+        dm.result_excerpt = Set(Some("hard deleted".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(
+            steps[0].state,
+            StepState::Failed,
+            "hard-deleted task/change in Completed must fail: {:?}",
+            steps[0]
+        );
+        let err = steps[0].error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("deleted") && err.contains("recheck"),
+            "expected deleted recheck error, got: {err:?}"
+        );
+        assert_eq!(steps[0].attempt, 1);
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+    }
+
+    // Case C (DB read failure + recovery): real SQLite read error on `work_task`
+    // blocks premature completion; once cleared and task is genuinely Done,
+    // `advance_plan` revives step 1 to Done and starts step 2 without
+    // re-dispatching step 1.
+    {
+        let (plan_id, d, task) =
+            start_two_step_task_plan(&f, "Missing evidence: read error", "change").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        // Task genuinely completed & merged, dispatch Completed.
+        let mut tm: work_task_entity::ActiveModel = task.clone().into();
+        tm.status = Set(WorkTaskStatus::Done);
+        tm.completion_kind = Set(Some("merged".into()));
+        tm.files_changed = Set(Some(2));
+        tm.update(&f.primary.db.conn).await.unwrap();
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.clone().into();
+        dm.state = Set(DispatchState::Completed);
+        dm.result_excerpt = Set(Some("merged cleanly".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        // Inject real DB read failure on `work_task` table without altering FKs.
+        f.primary
+            .db
+            .conn
+            .execute_unprepared(
+                "PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; \
+                 ALTER TABLE work_task RENAME TO work_task_hidden;",
+            )
+            .await
+            .unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        f.primary.advance_plan(plan_id).await;
+
+        // Restore table before assertions so a panic cannot leave schema broken.
+        f.primary
+            .db
+            .conn
+            .execute_unprepared(
+                "ALTER TABLE work_task_hidden RENAME TO work_task; \
+                 PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;",
+            )
+            .await
+            .unwrap();
+
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(
+            steps[0].state,
+            StepState::Failed,
+            "DB read failure must fail step 1 instead of completing: {:?}",
+            steps[0]
+        );
+        let err = steps[0].error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("could not read") && err.contains("recheck"),
+            "expected read-failure recheck error, got: {err:?}"
+        );
+        assert_eq!(steps[0].attempt, 1);
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+
+        // Now that the read error is cleared, step 1 revives to Done and step 2 starts
+        // WITHOUT re-dispatching step 1.
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(steps[0].state, StepState::Done, "{:?}", steps[0]);
+        assert!(steps[0].error.is_none());
+        assert_eq!(steps[0].dispatch_id, Some(d.id));
+        assert_eq!(steps[0].attempt, 1);
+        assert_eq!(steps[1].state, StepState::Running);
+        assert!(steps[1].dispatch_id.is_some());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_task_step_preserves_report_no_change_takeover_and_unmerged_pr_semantics() {
+    use crate::db::service::personal_agent_watch_service as wsvc;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let f = cross_assistant_task_fixture().await;
+
+    // 1. `report` deliverable completes in Review and Completed and advances step 2.
+    for state in [DispatchState::Review, DispatchState::Completed] {
+        let (plan_id, d, task) =
+            start_two_step_task_plan(&f, "Report deliverable", "report").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        let mut tm: work_task_entity::ActiveModel = task.into();
+        tm.status = Set(if state == DispatchState::Review {
+            WorkTaskStatus::Review
+        } else {
+            WorkTaskStatus::Done
+        });
+        tm.files_changed = Set(Some(2));
+        tm.update(&f.primary.db.conn).await.unwrap();
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
+        dm.state = Set(state);
+        dm.result_excerpt = Set(Some("analysis report".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(steps[0].state, StepState::Done, "report in {state:?}");
+        assert_eq!(steps[1].state, StepState::Running);
+        assert!(steps[1].dispatch_id.is_some());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before + 1);
+    }
+
+    // 2. No-change `task/change` (`files_changed == Some(0)`) completes in Review.
+    {
+        let (plan_id, d, task) =
+            start_two_step_task_plan(&f, "No-change task", "change").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        let mut tm: work_task_entity::ActiveModel = task.into();
+        tm.status = Set(WorkTaskStatus::Review);
+        tm.files_changed = Set(Some(0));
+        tm.update(&f.primary.db.conn).await.unwrap();
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
+        dm.state = Set(DispatchState::Review);
+        dm.result_excerpt = Set(Some("no changes needed".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(steps[0].state, StepState::Done);
+        assert_eq!(steps[1].state, StepState::Running);
+        assert!(steps[1].dispatch_id.is_some());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before + 1);
+    }
+
+    // 3. Manual takeover (`HandedOver`) settles as Canceled and does NOT advance step 2.
+    {
+        let (plan_id, d, _task) =
+            start_two_step_task_plan(&f, "Manual takeover", "change").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
+        dm.state = Set(DispatchState::HandedOver);
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(steps[0].state, StepState::Canceled);
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+    }
+
+    // 4. Closed unmerged PR (`PrClosed`) settles as Failed (never Done) and does NOT advance step 2.
+    {
+        let (plan_id, d, task) =
+            start_two_step_task_plan(&f, "Closed unmerged PR", "change").await;
+        let dispatches_before = count_dispatches(&f.primary).await;
+
+        let delivery = json!({
+            "provider": "github",
+            "server_host": "github.com",
+            "account_id": "acc",
+            "owner_repo": "acme/app",
+            "pr_url": "https://github.com/acme/app/pull/99",
+            "pr_number": 99
+        });
+        let mut tm: work_task_entity::ActiveModel = task.clone().into();
+        tm.status = Set(WorkTaskStatus::Done);
+        tm.completion_kind = Set(Some("delivered_pr".into()));
+        tm.files_changed = Set(Some(2));
+        tm.delivery = Set(Some(delivery.to_string()));
+        tm.update(&f.primary.db.conn).await.unwrap();
+
+        let (watch, _) = wsvc::insert_or_get(
+            &f.primary.db.conn,
+            wsvc::NewWatch {
+                bot_id: f.primary.bot().await,
+                target: crate::forge::DeliveryTarget {
+                    provider: crate::forge::ForgeProvider::GitHub,
+                    server_host: "github.com".into(),
+                    account_id: "acc".into(),
+                    owner_repo: "acme/app".into(),
+                },
+                kind: "pr".into(),
+                number: 99,
+                folder_id: Some(f.project_id),
+                work_task_id: Some(task.id),
+                dispatch_id: Some(d.id),
+                source: "task".into(),
+                state: crate::db::entities::personal_agent_watch::WatchState::Ended,
+                url: Some("https://github.com/acme/app/pull/99".into()),
+                title: Some("PR #99".into()),
+                quiet_first: false,
+            },
+        )
+        .await
+        .unwrap();
+        wsvc::update(
+            &f.primary.db.conn,
+            watch.id,
+            None,
+            wsvc::WatchWrite {
+                phase: Some(Some("closed".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut dm: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
+        dm.state = Set(DispatchState::Completed);
+        dm.result_excerpt = Set(Some("opened PR".into()));
+        dm.update(&f.primary.db.conn).await.unwrap();
+
+        f.primary.advance_plan(plan_id).await;
+        let steps = plan_steps(&f.primary, plan_id).await;
+        assert_eq!(steps[0].state, StepState::Failed, "{:?}", steps[0]);
+        assert!(
+            steps[0]
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("closed without being merged"),
+            "{:?}",
+            steps[0].error
+        );
+        assert_eq!(steps[1].state, StepState::Pending);
+        assert!(steps[1].dispatch_id.is_none());
+        assert_eq!(count_dispatches(&f.primary).await, dispatches_before);
+    }
+}
+
+/// Stage 04 V1 isolated end-to-end demo & negative cases:
+/// - Synthetic isolated Git repo (`main`, initial commit, no remote, auto-merge/delivery off)
+/// - Falsifies the outdated README command (exit 2), then proves the fixed command passes (exit 0)
+/// - Verifies rejection negative case (0 dispatches, 0 tasks, 0 worktrees, README untouched)
+/// - Verifies stale snapshot token & duplicate approval negative cases
+/// - Verifies 1:1 `plan step -> dispatch -> work_task`, primary PA ownership vs DocMember execution
+///   identity, real isolated worktree diff, uncommitted/unpushed/unmerged invariants, honest
+///   `Running`/`Review` state without faking `Done`, and restart/recovery idempotency.
+#[tokio::test]
+async fn a_v1_isolated_readme_demo_end_to_end() {
+    use crate::models::personal_agent_overview::Ladder;
+
+    fn extract_readme_command(readme: &str) -> String {
+        readme
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("sh scripts/check.sh"))
+            .expect("README.md must document a `sh scripts/check.sh ...` command")
+            .to_string()
+    }
+
+    fn run_shell_cmd(dir: &std::path::Path, cmd: &str) -> std::process::Output {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .expect("spawn sh")
+    }
+
+    // Reuse Stage 02 isolated fixture (fresh in-memory SQLite DB, tempdir, worktree-only task
+    // engine, folders_trusted_for_test = false, no external delivery / auto-merge).
+    let f = cross_assistant_task_fixture().await;
+    assert!(
+        !f.primary
+            .folders_trusted_for_test
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "isolated folder trust check must be enabled"
+    );
+
+    // ── Synthetic isolated Git repo with initial commit on `main`, no remote ─
+    let demo_repo = f.tmp.path().join("workspace").join("readme-demo-repo");
+    std::fs::create_dir_all(demo_repo.join("scripts")).expect("mkdir scripts");
+    std::fs::write(
+        demo_repo.join("scripts").join("check.sh"),
+        "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--verify\" ]; then\n  echo \"check ok: --verify\"\n  exit 0\nfi\necho \"unknown flag: ${1:-<none>}\" >&2\nexit 2\n",
+    )
+    .expect("write scripts/check.sh");
+    std::fs::write(
+        demo_repo.join("README.md"),
+        "# Isolated V1 Demo Repo\n\nRun the verification check:\n\n```sh\nsh scripts/check.sh --legacy-check\n```\n",
+    )
+    .expect("write README.md");
+
+    git_in(&demo_repo, &["init", "-q", "-b", "main"]);
+    git_in(&demo_repo, &["config", "core.autocrlf", "false"]);
+    git_in(&demo_repo, &["add", "-A"]);
+    git_in(&demo_repo, &["commit", "-q", "-m", "initial commit"]);
+    let initial_sha = git_output(&demo_repo, &["rev-parse", "HEAD"]);
+    assert!(
+        git_output(&demo_repo, &["remote"]).is_empty(),
+        "demo repo must have no git remote"
+    );
+    let demo_project_id =
+        crate::db::test_helpers::seed_folder(&f.primary.db, &demo_repo.to_string_lossy()).await;
+
+    // ── Step 1: Falsify original README command ──────────────────────────────
+    let orig_readme = std::fs::read_to_string(demo_repo.join("README.md")).unwrap();
+    let orig_cmd = extract_readme_command(&orig_readme);
+    assert_eq!(orig_cmd, "sh scripts/check.sh --legacy-check");
+    let orig_out = run_shell_cmd(&demo_repo, &orig_cmd);
+    let orig_code = orig_out.status.code().unwrap_or(-1);
+    let orig_stderr = String::from_utf8_lossy(&orig_out.stderr).trim().to_string();
+    assert_eq!(orig_code, 2, "original README command must fail with exit 2");
+    assert!(
+        orig_stderr.contains("unknown flag: --legacy-check"),
+        "expected unknown flag stderr, got: {orig_stderr:?}"
+    );
+
+    // ── Step 2: Setup distinguishable assistants ─────────────────────────────
+    let primary_instructions = "Primary PA coordinates plans.";
+    let worker_instructions = "Fix docs carefully; do not commit, push, or merge.";
+    svc::save_bot(
+        &f.primary.db.conn,
+        f.primary.bot().await,
+        svc::AgentWrite {
+            work_instructions: Some(Some(primary_instructions.into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    svc::save_bot(
+        &f.primary.db.conn,
+        f.worker_id,
+        svc::AgentWrite {
+            work_instructions: Some(Some(worker_instructions.into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let primary_row = svc::get_bot(&f.primary.db.conn, f.primary.bot().await)
+        .await
+        .unwrap()
+        .unwrap();
+    let worker_row = svc::get_bot(&f.primary.db.conn, f.worker_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(worker_row.uid.is_some());
+    assert_ne!(worker_row.uid, primary_row.uid);
+    assert_eq!(primary_row.agent_type.as_deref(), Some("claude_code"));
+    assert_eq!(worker_row.work_agent_type, "codex");
+
+    // ── Step 3: Rejection negative case ──────────────────────────────────────
+    let reject_out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Rejected README fix",
+            "goal": "Reject before any execution happens",
+            "steps": [{
+                "title": "Rejected README edit",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": demo_project_id,
+                "deliverable": "change",
+                "prompt": "Update README.md to use --verify.",
+                "done_when": "README check passes."
+            }]
+        }),
+    )
+    .await;
+    assert!(reject_out.ok, "{}", reject_out.text);
+    let reject_plan_id = reject_out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (reject_notice, reject_card) = plan_card(&f.primary, reject_plan_id).await;
+    let reject_step_card = &reject_card["plan"]["steps"][0];
+    assert_eq!(reject_step_card["target_kind"], "bot");
+    assert_eq!(reject_step_card["target_name"], "DocMember");
+    assert_eq!(reject_step_card["mode"], "task");
+    assert_eq!(reject_step_card["project_id"], demo_project_id);
+    assert_eq!(reject_step_card["project_name"], "readme-demo-repo");
+    assert_eq!(reject_step_card["deliverable"], "change");
+    assert_eq!(reject_step_card["agent_type"], "codex");
+    assert_eq!(reject_step_card["work_model"], "gpt-5.3-codex");
+    assert!(
+        reject_step_card["work_snapshot_hash"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty()),
+        "pre-approval plan card must expose work_snapshot_hash"
+    );
+    let reject_card_str = reject_card.to_string();
+    assert!(
+        !reject_card_str.contains(worker_instructions),
+        "plan card JSON must never leak worker work_instructions"
+    );
+    assert!(
+        !reject_card_str.contains(primary_instructions),
+        "plan card JSON must never leak primary work_instructions"
+    );
+
+    f.primary
+        .act_on_notice(reject_notice.id, "cancel")
+        .await
+        .unwrap();
+    f.primary.plan_tick().await;
+    assert_eq!(
+        plan_row(&f.primary, reject_plan_id).await.state,
+        PlanState::Canceled
+    );
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+    let wt_list_after_reject = git_output(&demo_repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        wt_list_after_reject.matches("worktree ").count(),
+        1,
+        "rejecting draft plan must create 0 worktrees: {wt_list_after_reject}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(demo_repo.join("README.md")).unwrap(),
+        orig_readme,
+        "README.md must remain untouched after rejection"
+    );
+
+    // ── Step 4: Approve real README fix plan + stale & duplicate negative cases
+    let plan_out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Fix outdated command in README",
+            "goal": "Replace broken --legacy-check with working --verify in isolated worktree",
+            "steps": [{
+                "title": "Fix outdated command in README",
+                "to": f.worker_id,
+                "mode": "task",
+                "project_id": demo_project_id,
+                "deliverable": "change",
+                "prompt": "Replace `--legacy-check` with `--verify` in README.md and run `sh scripts/check.sh --verify`. Do not commit, push, or merge.",
+                "done_when": "README.md documents `sh scripts/check.sh --verify` and the command exits 0."
+            }]
+        }),
+    )
+    .await;
+    assert!(plan_out.ok, "{}", plan_out.text);
+    let plan_id = plan_out.data["plan"]["id"].as_i64().unwrap() as i32;
+
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Draft);
+    let s0 = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s0.state, StepState::Pending);
+    assert!(!s0.confirmed);
+    assert!(s0.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    let (n, card) = plan_card(&f.primary, plan_id).await;
+    let plan_av = card["plan"]["approval_version"]
+        .as_str()
+        .expect("plan card must carry approval_version")
+        .to_string();
+    let step_av = card["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("plan step card must carry approval_version")
+        .to_string();
+    assert!(
+        card["plan"]["steps"][0]["work_snapshot_hash"]
+            .as_str()
+            .is_some_and(|h| !h.is_empty()),
+        "plan card must carry work_snapshot_hash"
+    );
+
+    // Negative case: stale approval_version on `start` is rejected and keeps plan in Draft.
+    let stale_start = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some("deadbeef".into()))
+        .await;
+    assert!(stale_start.is_err(), "stale start approval_version must fail");
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Draft);
+    let s_after_stale_start = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(s_after_stale_start.state, StepState::Pending);
+    assert!(!s_after_stale_start.confirmed);
+    assert!(s_after_stale_start.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Negative case: stale approval_version on `confirm:1` is also refused.
+    let stale_confirm = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "confirm:1", None, Some("deadbeef".into()))
+        .await;
+    assert!(stale_confirm.is_err(), "stale confirm:1 approval_version must fail");
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Approve cleanly with the real card approval_version.
+    f.primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(plan_av.clone()))
+        .await
+        .unwrap();
+
+    // Negative case: duplicate confirmation (`confirm:1` and `start`) must be refused.
+    let dup_confirm = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "confirm:1", None, Some(step_av))
+        .await;
+    assert!(dup_confirm.is_err(), "duplicate confirm:1 must be refused");
+    let dup_start = f
+        .primary
+        .act_on_notice_with_approval_version(n.id, "start", None, Some(plan_av))
+        .await;
+    assert!(dup_start.is_err(), "duplicate start must be refused");
+
+    // ── Step 5: Real worktree, simulated edit, verification command, Diff ────
+    let s_running = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let dispatch_id = s_running.dispatch_id.expect("step 1 must link dispatch");
+    let (_, task) = until_task_worktree_ready(&f.primary, dispatch_id).await;
+    f.primary.sync_task_dispatch(dispatch_id).await;
+    let d = dispatch_state(&f.primary, dispatch_id).await;
+
+    // 1:1 traceability + ownership + worker identity.
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(count_work_tasks(&f.primary).await, 1);
+    assert_eq!(s_running.dispatch_id, Some(d.id));
+    assert_eq!(d.work_task_id, Some(task.id));
+    assert_eq!(task.personal_agent_dispatch_id, Some(d.id));
+    assert_eq!(d.bot_id, Some(f.primary.bot().await));
+    assert_ne!(d.bot_id, Some(f.worker_id));
+    assert_eq!(d.folder_id, Some(demo_project_id));
+    assert_eq!(task.folder_id, demo_project_id);
+
+    let work = super::dispatch::work_of(&d);
+    assert_eq!(work.bot_uid, worker_row.uid);
+    assert_eq!(work.name, "DocMember");
+    assert_eq!(work.agent_type, AgentType::Codex);
+    assert_eq!(work.agent_options, f.worker_work_cfg.agent_options);
+    assert_eq!(work.instructions, worker_instructions);
+    assert_ne!(work.instructions, primary_instructions);
+
+    // Real git worktree strictly inside tempdir.
+    let (wt_folder, wt_path) = worktree_path_of_task(&f.primary, &task).await;
+    assert!(
+        wt_path.starts_with(f.tmp.path()),
+        "worktree {} must stay inside tempdir {}",
+        wt_path.display(),
+        f.tmp.path().display()
+    );
+    assert_ne!(wt_path, demo_repo);
+    assert_eq!(wt_folder.parent_id, Some(demo_project_id));
+    assert!(wt_path.join(".git").exists());
+    assert_eq!(task.base_branch.as_deref(), Some("main"));
+    assert_eq!(task.base_sha.as_deref(), Some(initial_sha.as_str()));
+
+    // Simulate Work Agent applying the README fix inside the worktree ONLY.
+    let wt_readme_path = wt_path.join("README.md");
+    let wt_readme_before = std::fs::read_to_string(&wt_readme_path).unwrap();
+    let wt_readme_after = wt_readme_before.replace("--legacy-check", "--verify");
+    std::fs::write(&wt_readme_path, &wt_readme_after).unwrap();
+
+    // Extract & run the fixed command inside the worktree: must pass with exit 0.
+    let fixed_cmd = extract_readme_command(&wt_readme_after);
+    assert_eq!(fixed_cmd, "sh scripts/check.sh --verify");
+    let fixed_out = run_shell_cmd(&wt_path, &fixed_cmd);
+    let fixed_code = fixed_out.status.code().unwrap_or(-1);
+    let fixed_stdout = String::from_utf8_lossy(&fixed_out.stdout).trim().to_string();
+    assert_eq!(
+        fixed_code,
+        0,
+        "fixed README command must succeed: stderr={}",
+        String::from_utf8_lossy(&fixed_out.stderr)
+    );
+    assert!(
+        fixed_stdout.contains("check ok: --verify"),
+        "expected verify stdout, got: {fixed_stdout:?}"
+    );
+
+    // Inspect real unified diff inside the worktree.
+    let diff = git_output(&wt_path, &["diff", "--", "README.md"]);
+    assert!(
+        diff.contains("-sh scripts/check.sh --legacy-check"),
+        "diff must show removed broken command:\n{diff}"
+    );
+    assert!(
+        diff.contains("+sh scripts/check.sh --verify"),
+        "diff must show added fixed command:\n{diff}"
+    );
+
+    // Uncommitted, unpushed, unmerged invariants.
+    let wt_head = git_output(&wt_path, &["rev-parse", "HEAD"]);
+    let main_head = git_output(&demo_repo, &["rev-parse", "HEAD"]);
+    let main_status = git_output(&demo_repo, &["status", "--porcelain"]);
+    let main_remotes = git_output(&demo_repo, &["remote"]);
+    assert_eq!(wt_head, initial_sha, "worktree must have 0 new commits");
+    assert_eq!(main_head, initial_sha, "main repo must remain unmerged");
+    assert!(main_status.is_empty(), "main repo working tree must stay clean");
+    assert_eq!(
+        std::fs::read_to_string(demo_repo.join("README.md")).unwrap(),
+        orig_readme,
+        "main repo README.md must remain untouched"
+    );
+    assert!(main_remotes.is_empty(), "main repo must have 0 remotes (unpushed)");
+
+    // ── Step 6: Real business state-machine review sync & restart/recovery ───
+    let review_summary = "Updated README.md command to --verify; check passed (exit 0).";
+    f.task_engine
+        .finish_worktree_turn_for_test(task.id, review_summary)
+        .await
+        .unwrap();
+
+    let task_in_review =
+        crate::db::service::work_task_service::get_model(&f.primary.db.conn, task.id)
+            .await
+            .unwrap();
+    assert_eq!(task_in_review.status, WorkTaskStatus::Review);
+    assert_eq!(task_in_review.files_changed, Some(1));
+    assert_eq!(task_in_review.additions, Some(1));
+    assert_eq!(task_in_review.deletions, Some(1));
+    assert_eq!(
+        task_in_review.result_summary.as_deref(),
+        Some(review_summary)
+    );
+
+    f.primary.sync_task_dispatch(dispatch_id).await;
+    f.primary.advance_plan(plan_id).await;
+    let d_in_review = dispatch_state(&f.primary, dispatch_id).await;
+    assert_eq!(d_in_review.state, DispatchState::Review);
+    assert_eq!(d_in_review.result_excerpt.as_deref(), Some(review_summary));
+
+    let plan_after_review = plan_row(&f.primary, plan_id).await;
+    let step_after_review = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert_eq!(
+        step_after_review.state,
+        StepState::Running,
+        "without auto-merge, task/change in Review must honestly remain Running, never Done"
+    );
+    assert_eq!(
+        plan_after_review.state,
+        PlanState::Running,
+        "plan must honestly remain Running while awaiting human review/merge"
+    );
+    let view = f.primary.plan_view(plan_id).await.unwrap();
+    assert_eq!(view.steps[0].work_task_id, Some(task.id));
+    assert_eq!(view.steps[0].project_id, Some(demo_project_id));
+    assert_eq!(
+        view.steps[0].project_name.as_deref(),
+        Some("readme-demo-repo")
+    );
+    assert_eq!(view.steps[0].ladder, Some(Ladder::Mergeable));
+
+    // Restart engine on the same DB & tempdir; verify no duplicate dispatch and intact diff.
+    let after_restart = restarted(&f.primary, &f.tmp).await;
+    after_restart
+        .folders_trusted_for_test
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    after_restart.set_task_engine_for_test(crate::work_task::engine::test_engine_worktree_only(
+        crate::db::AppDatabase {
+            conn: after_restart.db.conn.clone(),
+        },
+        f.tmp.path().to_path_buf(),
+    ));
+    after_restart.plan_tick().await;
+    after_restart.advance_plan(plan_id).await;
+
+    assert_eq!(
+        plan_row(&after_restart, plan_id).await.state,
+        PlanState::Running
+    );
+    let step_after_restart = plan_steps(&after_restart, plan_id).await.remove(0);
+    assert_eq!(step_after_restart.state, StepState::Running);
+    assert_eq!(step_after_restart.dispatch_id, Some(d.id));
+    assert_eq!(count_dispatches(&after_restart).await, 1);
+    assert_eq!(count_work_tasks(&after_restart).await, 1);
+    let task_after_restart =
+        crate::db::service::work_task_service::get_model(&after_restart.db.conn, task.id)
+            .await
+            .unwrap();
+    assert_eq!(task_after_restart.status, WorkTaskStatus::Review);
+    assert_eq!(task_after_restart.files_changed, Some(1));
+    assert_eq!(task_after_restart.additions, Some(1));
+    assert_eq!(task_after_restart.deletions, Some(1));
+    assert_eq!(
+        task_after_restart.result_summary.as_deref(),
+        Some(review_summary)
+    );
+    let diff_after_restart = git_output(&wt_path, &["diff", "--", "README.md"]);
+    assert_eq!(diff_after_restart, diff);
+
+    let diff_changes: Vec<&str> = diff
+        .lines()
+        .filter(|l| {
+            (l.starts_with('-') && !l.starts_with("---"))
+                || (l.starts_with('+') && !l.starts_with("+++"))
+        })
+        .collect();
+    eprintln!(
+        "[V1 Stage 04 Isolated README Demo]\n\
+         - Verification boundaries:\n\
+           * real_git_worktree=true\n\
+           * simulated_member_edit=true\n\
+           * real_state_machine_review_sync=true (Preparing -> Running -> Review -> sync_task_dispatch -> advance_plan)\n\
+           * real_agent_cli_execution=false (not authorized / unverified)\n\
+         - Original README cmd: `{orig_cmd}` -> exit={orig_code}, stderr=`{orig_stderr}`\n\
+         - Fixed README cmd:    `{fixed_cmd}` -> exit={fixed_code}, stdout=`{fixed_stdout}`\n\
+         - Worktree diff lines: {diff_changes:?} (computed diff_stats: files={:?}, +{:?}/-{:?})\n\
+         - Isolation: worktree inside tempdir={}, separate_from_main={}, base_branch=main\n\
+         - Ownership: dispatch.bot_id=primary({}), worker={} ({:?}/gpt-5.3-codex), dispatches=1, work_tasks=1\n\
+         - Negative cases: rejected_draft=0_work, stale_start/confirm=refused, duplicate_confirm/start=refused, restart=0_dup\n\
+         - Git invariants: uncommitted={}, unmerged={}, main_clean={}, remotes_empty={}\n\
+         - Honest review state: plan={:?}, step={:?}, dispatch={:?}, task={:?}, ladder={:?}",
+        task_in_review.files_changed,
+        task_in_review.additions,
+        task_in_review.deletions,
+        wt_path.starts_with(f.tmp.path()),
+        wt_path != demo_repo,
+        primary_row.id,
+        work.name,
+        work.agent_type,
+        wt_head == initial_sha,
+        main_head == initial_sha,
+        main_status.is_empty(),
+        main_remotes.is_empty(),
+        plan_after_review.state,
+        step_after_review.state,
+        d_in_review.state,
+        task_after_restart.status,
+        view.steps[0].ladder,
+    );
+}
+
+#[tokio::test]
+async fn an_approval_version_blocks_project_change_with_same_worker_and_config() {
+    let f = cross_assistant_task_fixture().await;
+    let repo_b = f.tmp.path().join("workspace").join("demo-repo-b");
+    let _sha_b = init_synthetic_repo(&repo_b);
+    let project_b =
+        crate::db::test_helpers::seed_folder(&f.primary.db, &repo_b.to_string_lossy()).await;
+
+    // Part A: Draft whole-plan `start` when project changes A -> B with SAME worker & SAME config.
+    let plan_id = create_single_step_plan(
+        &f.primary,
+        "Project scope guard",
+        json!({
+            "title": "Edit README",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Update README.md safely."
+        }),
+    )
+    .await;
+    let (n, card_a) = plan_card(&f.primary, plan_id).await;
+    let hash_a = card_a["plan"]["steps"][0]["work_snapshot_hash"]
+        .as_str()
+        .expect("card A work_snapshot_hash")
+        .to_string();
+    let seen_plan_ver_a = card_a["plan"]["approval_version"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("1:{hash_a}"));
+
+    // Mutate project A -> B in Draft (same worker & same config).
+    let upd = call(
+        &f.primary,
+        "plan_update",
+        json!({
+            "plan_id": plan_id,
+            "steps": [{ "id": 1, "project_id": project_b }]
+        }),
+    )
+    .await;
+    assert!(upd.ok, "{}", upd.text);
+
+    // plan_update in Draft must NOT prematurely confirm cross-assistant step.
+    let step_after_upd = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert!(
+        !step_after_upd.confirmed,
+        "plan_update in Draft must not prematurely confirm cross-assistant step"
+    );
+
+    // Old approval version from card A MUST be rejected; plan stays Draft, 0 dispatches.
+    let stale_start = f
+        .primary
+        .act_on_notice_with_snapshot(n.id, "start", None, Some(seen_plan_ver_a.clone()))
+        .await;
+    assert!(
+        stale_start.is_err(),
+        "old approval version must be rejected after project A -> B change"
+    );
+    assert_eq!(
+        plan_row(&f.primary, plan_id).await.state,
+        PlanState::Draft,
+        "rejected stale start must keep plan in Draft"
+    );
+    let step_after_stale = plan_steps(&f.primary, plan_id).await.remove(0);
+    assert!(!step_after_stale.confirmed);
+    assert!(step_after_stale.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+    assert_eq!(count_work_tasks(&f.primary).await, 0);
+
+    // Independent approval_version must exist and differ from card A while work_snapshot_hash stays identical.
+    let (_, card_b) = plan_card(&f.primary, plan_id).await;
+    let av_a = card_a["plan"]["approval_version"]
+        .as_str()
+        .expect("card A must carry plan.approval_version");
+    let av_b = card_b["plan"]["approval_version"]
+        .as_str()
+        .expect("refreshed card B must carry plan.approval_version");
+    assert_ne!(av_a, av_b, "approval_version must change when project changes");
+    assert_eq!(
+        card_b["plan"]["steps"][0]["work_snapshot_hash"].as_str(),
+        Some(hash_a.as_str()),
+        "work_snapshot_hash stays the same when only project changes"
+    );
+
+    // Re-approving with refreshed card B's approval_version dispatches ONLY Project B.
+    f.primary
+        .act_on_notice_with_snapshot(n.id, "start", None, Some(av_b.to_string()))
+        .await
+        .unwrap();
+    let s_run = until_step(&f.primary, plan_id, 1, StepState::Running).await;
+    let (d, task) = until_task_worktree_ready(&f.primary, s_run.dispatch_id.unwrap()).await;
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+    assert_eq!(d.folder_id, Some(project_b));
+    assert_eq!(task.folder_id, project_b);
+
+    // Part B: Single-step `confirm:1` when project changes A -> B with SAME worker & SAME config.
+    let plan2_id = create_single_step_plan(
+        &f.primary,
+        "Single-step project scope guard",
+        json!({
+            "title": "Edit README 2",
+            "to": f.worker_id,
+            "mode": "task",
+            "project_id": f.project_id,
+            "deliverable": "change",
+            "prompt": "Update README.md in project A."
+        }),
+    )
+    .await;
+    psvc::update(
+        &f.primary.db.conn,
+        plan2_id,
+        Some(&[PlanState::Draft]),
+        psvc::PlanWrite {
+            state: Some(PlanState::Running),
+            started_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (n2, card2_a) = plan_card(&f.primary, plan2_id).await;
+    let step_hash2_a = card2_a["plan"]["steps"][0]["work_snapshot_hash"]
+        .as_str()
+        .expect("card2 A work_snapshot_hash")
+        .to_string();
+    let seen_step_ver_a = card2_a["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| step_hash2_a.clone());
+
+    let upd2 = call(
+        &f.primary,
+        "plan_update",
+        json!({
+            "plan_id": plan2_id,
+            "steps": [{ "id": 1, "project_id": project_b }]
+        }),
+    )
+    .await;
+    assert!(upd2.ok, "{}", upd2.text);
+
+    let stale_confirm = f
+        .primary
+        .act_on_notice_with_snapshot(n2.id, "confirm:1", None, Some(seen_step_ver_a))
+        .await;
+    assert!(
+        stale_confirm.is_err(),
+        "stale confirm:1 must be rejected after project A -> B change"
+    );
+    let st2 = plan_steps(&f.primary, plan2_id).await.remove(0);
+    assert_eq!(st2.state, StepState::Pending);
+    assert!(!st2.confirmed);
+    assert!(st2.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&f.primary).await, 1);
+
+    let (_, card2_b) = plan_card(&f.primary, plan2_id).await;
+    let step_av2_a = card2_a["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("card2 A step approval_version");
+    let step_av2_b = card2_b["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("card2 B step approval_version");
+    assert_ne!(step_av2_a, step_av2_b);
+
+    confirm_step_as_seen(&f.primary, plan2_id, 1).await.unwrap();
+    let s2_run = until_step(&f.primary, plan2_id, 1, StepState::Running).await;
+    let (d2, task2) = until_task_worktree_ready(&f.primary, s2_run.dispatch_id.unwrap()).await;
+    assert_eq!(count_dispatches(&f.primary).await, 2);
+    assert_eq!(d2.folder_id, Some(project_b));
+    assert_eq!(task2.folder_id, project_b);
+}
+
+#[tokio::test]
+async fn an_approval_version_blocks_step_field_edits_and_added_or_removed_steps() {
+    let f = cross_assistant_task_fixture().await;
+    // Create a second worker with the EXACT SAME work config to isolate member (`to`) change.
+    let worker2 = worker_row(&f.primary, "DocMember2").await;
+    save_bot_work(
+        &f.primary,
+        worker2,
+        &f.worker_work_cfg,
+        Some("Doc member strict rule."),
+    )
+    .await;
+
+    // Helper: read current approval_version (or legacy snapshot token in RED).
+    let read_plan_token = |card: &serde_json::Value| -> String {
+        if let Some(av) = card["plan"]["approval_version"].as_str() {
+            return av.to_string();
+        }
+        card["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| {
+                Some(format!(
+                    "{}:{}",
+                    s["seq"].as_i64()?,
+                    s["work_snapshot_hash"].as_str()?
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+
+    // 1. Mutating prompt, done_when, deliverable, mode, execution member (`to`), depends_on in Draft.
+    let out = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Field edits guard",
+            "steps": [
+                {
+                    "title": "Step 1",
+                    "to": f.worker_id,
+                    "mode": "task",
+                    "project_id": f.project_id,
+                    "deliverable": "change",
+                    "prompt": "Original prompt.",
+                    "done_when": "Original done_when."
+                },
+                {
+                    "title": "Step 2",
+                    "to": f.worker_id,
+                    "mode": "chat",
+                    "prompt": "Follow up.",
+                    "depends_on": [1]
+                }
+            ]
+        }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let plan_id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n, _) = plan_card(&f.primary, plan_id).await;
+
+    let mutations: Vec<(&str, serde_json::Value)> = vec![
+        ("prompt", json!({ "plan_id": plan_id, "steps": [{ "id": 1, "prompt": "Mutated prompt!" }] })),
+        ("done_when", json!({ "plan_id": plan_id, "steps": [{ "id": 1, "done_when": "Mutated done_when!" }] })),
+        ("deliverable", json!({ "plan_id": plan_id, "steps": [{ "id": 1, "deliverable": "report" }] })),
+        ("mode", json!({ "plan_id": plan_id, "steps": [{ "id": 1, "mode": "session" }] })),
+        ("to", json!({ "plan_id": plan_id, "steps": [{ "id": 1, "to": worker2 }] })),
+        ("depends_on", json!({ "plan_id": plan_id, "steps": [{ "id": 2, "depends_on": [] }] })),
+    ];
+    for (field, args) in mutations {
+        let (_, card_before) = plan_card(&f.primary, plan_id).await;
+        let old_token = read_plan_token(&card_before);
+        let upd = call(&f.primary, "plan_update", args).await;
+        assert!(upd.ok, "mutation {field} failed: {}", upd.text);
+
+        // Neither step may be prematurely marked confirmed in Draft.
+        for st in plan_steps(&f.primary, plan_id).await {
+            assert!(
+                !st.confirmed,
+                "mutation {field} in Draft must not prematurely confirm step {}",
+                st.seq
+            );
+        }
+
+        let res = f
+            .primary
+            .act_on_notice_with_snapshot(n.id, "start", None, Some(old_token))
+            .await;
+        assert!(
+            res.is_err(),
+            "stale start must be rejected after editing `{field}`"
+        );
+        assert_eq!(
+            plan_row(&f.primary, plan_id).await.state,
+            PlanState::Draft,
+            "plan must stay Draft after rejected `{field}` edit"
+        );
+        assert_eq!(count_dispatches(&f.primary).await, 0);
+
+        let (_, card_after) = plan_card(&f.primary, plan_id).await;
+        assert_ne!(
+            card_before["plan"]["approval_version"].as_str(),
+            card_after["plan"]["approval_version"].as_str(),
+            "plan approval_version must change after editing `{field}`"
+        );
+        assert!(card_after["plan"]["approval_version"].as_str().is_some());
+    }
+
+    // 2. Adding a step after user saw the plan -> old `start` must be rejected and new step stays !confirmed.
+    let (_, card_before_add) = plan_card(&f.primary, plan_id).await;
+    let token_before_add = read_plan_token(&card_before_add);
+    let add_upd = call(
+        &f.primary,
+        "plan_update",
+        json!({
+            "plan_id": plan_id,
+            "steps": [{
+                "title": "Injected step 3",
+                "to": f.worker_id,
+                "mode": "chat",
+                "prompt": "Secret extra step."
+            }]
+        }),
+    )
+    .await;
+    assert!(add_upd.ok, "{}", add_upd.text);
+    let steps_after_add = plan_steps(&f.primary, plan_id).await;
+    assert_eq!(steps_after_add.len(), 3);
+    assert!(
+        !steps_after_add[2].confirmed,
+        "newly added cross-assistant step in Draft must NOT be confirmed"
+    );
+    let stale_add = f
+        .primary
+        .act_on_notice_with_snapshot(n.id, "start", None, Some(token_before_add))
+        .await;
+    assert!(
+        stale_add.is_err(),
+        "old approval version must not authorize newly added step"
+    );
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+
+    // 3. Removing a step after user saw the plan -> old `start` must be rejected.
+    let (_, card_before_rm) = plan_card(&f.primary, plan_id).await;
+    let token_before_rm = read_plan_token(&card_before_rm);
+    let rm_upd = call(
+        &f.primary,
+        "plan_update",
+        json!({
+            "plan_id": plan_id,
+            "steps": [{ "id": 3, "remove": true }]
+        }),
+    )
+    .await;
+    assert!(rm_upd.ok, "{}", rm_upd.text);
+    let stale_rm = f
+        .primary
+        .act_on_notice_with_snapshot(n.id, "start", None, Some(token_before_rm))
+        .await;
+    assert!(
+        stale_rm.is_err(),
+        "old approval version must not authorize plan after removing a step"
+    );
+    assert_eq!(plan_row(&f.primary, plan_id).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&f.primary).await, 0);
+
+    // 4. `undo_change` must NOT silently re-confirm a cross-assistant step even if `undo.before` had `confirmed: true`.
+    let out_undo = call(
+        &f.primary,
+        "plan_create",
+        json!({
+            "title": "Undo confirm guard",
+            "steps": [
+                { "title": "First", "to": "self", "mode": "chat", "prompt": "Wait here." },
+                { "title": "Second cross", "to": f.worker_id, "mode": "chat", "prompt": "Initial cross.", "depends_on": [1] }
+            ]
+        }),
+    )
+    .await;
+    assert!(out_undo.ok, "{}", out_undo.text);
+    let undo_plan_id = out_undo.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n_undo, card_undo) = plan_card(&f.primary, undo_plan_id).await;
+    let undo_start_tok = read_plan_token(&card_undo);
+    f.primary
+        .act_on_notice_with_approval_version(n_undo.id, "start", None, Some(undo_start_tok))
+        .await
+        .unwrap();
+    let _ = until_step_dispatched(&f.primary, undo_plan_id, 1).await;
+    let dispatches_before_undo = count_dispatches(&f.primary).await;
+    // Step 2 is confirmed=true (from Start) while waiting on step 1. Update step 2 -> records undo.before.confirmed=true and sets step 2 !confirmed.
+    let upd_for_undo = call(
+        &f.primary,
+        "plan_update",
+        json!({
+            "plan_id": undo_plan_id,
+            "steps": [{ "id": 2, "prompt": "Changed cross prompt." }]
+        }),
+    )
+    .await;
+    assert!(upd_for_undo.ok, "{}", upd_for_undo.text);
+    assert!(!plan_steps(&f.primary, undo_plan_id).await[1].confirmed);
+
+    // Mark step 1 Done so step 2 is ready, then invoke undo:0.
+    let s1 = plan_steps(&f.primary, undo_plan_id).await.remove(0);
+    psvc::update_step(
+        &f.primary.db.conn,
+        s1.id,
+        None,
+        psvc::StepWrite {
+            state: Some(StepState::Done),
+            ended_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    f.primary.act_on_notice(n_undo.id, "undo:0").await.unwrap();
+    let s2_after_undo = plan_steps(&f.primary, undo_plan_id).await.remove(1);
+    assert!(
+        !s2_after_undo.confirmed,
+        "undo_change must NOT silently re-confirm cross-assistant step 2"
+    );
+    assert!(
+        s2_after_undo.dispatch_id.is_none(),
+        "undo_change must NOT silently dispatch cross-assistant step 2"
+    );
+    assert_eq!(count_dispatches(&f.primary).await, dispatches_before_undo);
+}
+
+#[tokio::test]
+async fn an_approval_version_is_concurrent_safe_across_dual_clients_resume_and_replay() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg = codex_gpt53_cfg();
+    save_bot_work(&primary, w, &cfg, None).await;
+
+    // 1. Concurrent dual-client whole-plan `start` + replay.
+    let p1 = create_single_step_plan(
+        &primary,
+        "Dual start",
+        json!({ "title": "Step 1", "to": w, "mode": "chat", "prompt": "Run once." }),
+    )
+    .await;
+    let (n1, card1) = plan_card(&primary, p1).await;
+    let av1 = card1["plan"]["approval_version"]
+        .as_str()
+        .expect("plan 1 must have approval_version")
+        .to_string();
+    let (r1, r2) = tokio::join!(
+        primary.act_on_notice_with_snapshot(n1.id, "start", None, Some(av1.clone())),
+        primary.act_on_notice_with_snapshot(n1.id, "start", None, Some(av1.clone())),
+    );
+    assert_eq!(
+        usize::from(r1.is_ok()) + usize::from(r2.is_ok()),
+        1,
+        "exactly one concurrent start must succeed: r1={r1:?}, r2={r2:?}"
+    );
+    let replay1 = primary
+        .act_on_notice_with_snapshot(n1.id, "start", None, Some(av1))
+        .await;
+    assert!(replay1.is_err(), "replayed start must be rejected");
+    let s1 = until_step_dispatched(&primary, p1, 1).await;
+    assert!(s1.dispatch_id.is_some());
+    assert_eq!(count_dispatches(&primary).await, 1);
+
+    // 2. Concurrent dual-client single-step `confirm:1` + replay.
+    let p2 = create_single_step_plan(
+        &primary,
+        "Dual confirm",
+        json!({ "title": "Step 1", "to": w, "mode": "chat", "prompt": "Confirm once." }),
+    )
+    .await;
+    psvc::update(
+        &primary.db.conn,
+        p2,
+        Some(&[PlanState::Draft]),
+        psvc::PlanWrite {
+            state: Some(PlanState::Running),
+            started_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (n2, card2) = plan_card(&primary, p2).await;
+    let step_av2 = card2["plan"]["steps"][0]["approval_version"]
+        .as_str()
+        .expect("step 1 must have approval_version")
+        .to_string();
+    let (c1, c2) = tokio::join!(
+        primary.act_on_notice_with_snapshot(n2.id, "confirm:1", None, Some(step_av2.clone())),
+        primary.act_on_notice_with_snapshot(n2.id, "confirm:1", None, Some(step_av2.clone())),
+    );
+    assert_eq!(
+        usize::from(c1.is_ok()) + usize::from(c2.is_ok()),
+        1,
+        "exactly one concurrent confirm must succeed: c1={c1:?}, c2={c2:?}"
+    );
+    let replay2 = primary
+        .act_on_notice_with_snapshot(n2.id, "confirm:1", None, Some(step_av2))
+        .await;
+    assert!(replay2.is_err(), "replayed confirm must be rejected");
+    let s2 = until_step_dispatched(&primary, p2, 1).await;
+    assert!(s2.dispatch_id.is_some());
+    assert_eq!(count_dispatches(&primary).await, 2);
+
+    // 3. `Stopped` resume (`start`) rejects stale approval after prompt mutation while stopped.
+    let out3 = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Stopped resume guard", "steps": [
+            { "title": "Self first", "to": "self", "mode": "chat", "prompt": "Step 1." },
+            { "title": "Worker second", "to": w, "mode": "chat", "prompt": "Original step 2.", "depends_on": [1] }
+        ] }),
+    )
+    .await;
+    assert!(out3.ok, "{}", out3.text);
+    let p3 = out3.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n3, card3) = plan_card(&primary, p3).await;
+    let av3 = card3["plan"]["approval_version"]
+        .as_str()
+        .expect("plan 3 approval_version")
+        .to_string();
+    primary
+        .act_on_notice_with_snapshot(n3.id, "start", None, Some(av3))
+        .await
+        .unwrap();
+    let _ = until_step_dispatched(&primary, p3, 1).await;
+    primary.act_on_notice(n3.id, "stop").await.unwrap();
+    assert_eq!(plan_row(&primary, p3).await.state, PlanState::Stopped);
+    let p3_s1 = plan_steps(&primary, p3).await.remove(0);
+    psvc::update_step(
+        &primary.db.conn,
+        p3_s1.id,
+        None,
+        psvc::StepWrite {
+            state: Some(StepState::Done),
+            ended_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (_, card3_stopped) = plan_card(&primary, p3).await;
+    let av3_stopped = card3_stopped["plan"]["approval_version"]
+        .as_str()
+        .expect("stopped card approval_version")
+        .to_string();
+    let upd3 = call(
+        &primary,
+        "plan_update",
+        json!({
+            "plan_id": p3,
+            "steps": [{ "id": 2, "prompt": "Mutated while stopped!" }]
+        }),
+    )
+    .await;
+    assert!(upd3.ok, "{}", upd3.text);
+    let stale_resume = primary
+        .act_on_notice_with_snapshot(n3.id, "start", None, Some(av3_stopped))
+        .await;
+    assert!(
+        stale_resume.is_err(),
+        "stale resume from Stopped after prompt edit must be rejected"
+    );
+    assert_eq!(plan_row(&primary, p3).await.state, PlanState::Stopped);
+    assert_eq!(count_dispatches(&primary).await, 3);
+    let (_, card3_fresh) = plan_card(&primary, p3).await;
+    let av3_fresh = card3_fresh["plan"]["approval_version"]
+        .as_str()
+        .expect("refreshed stopped approval_version")
+        .to_string();
+    primary
+        .act_on_notice_with_snapshot(n3.id, "start", None, Some(av3_fresh))
+        .await
+        .unwrap();
+    let p3_s2 = until_step_dispatched(&primary, p3, 2).await;
+    let d3 = dispatch_state(&primary, p3_s2.dispatch_id.unwrap()).await;
+    assert!(
+        d3.prompt.contains("Mutated while stopped!"),
+        "fresh resume should run updated prompt: {}",
+        d3.prompt
+    );
+    assert_eq!(count_dispatches(&primary).await, 4);
+
+    // 4. Concurrent `plan_update` vs `start`: dispatched content MUST match exact approved prompt, NEVER mutated prompt!
+    for round in 0..3 {
+        let dispatches_before = count_dispatches(&primary).await;
+        let pr = create_single_step_plan(
+            &primary,
+            &format!("Race start {round}"),
+            json!({ "title": "Race step", "to": w, "mode": "chat", "prompt": "ORIGINAL_APPROVED_PROMPT" }),
+        )
+        .await;
+        let (nr, card_r) = plan_card(&primary, pr).await;
+        let av_r = card_r["plan"]["approval_version"]
+            .as_str()
+            .expect("race plan approval_version")
+            .to_string();
+
+        let (start_res, upd_res) = tokio::join!(
+            primary.act_on_notice_with_snapshot(nr.id, "start", None, Some(av_r)),
+            call(
+                &primary,
+                "plan_update",
+                json!({
+                    "plan_id": pr,
+                    "steps": [{ "id": 1, "prompt": "MUTATED_UNAPPROVED_PROMPT" }]
+                })
+            )
+        );
+        if start_res.is_ok() {
+            assert!(
+                !upd_res.ok,
+                "if start won under plan_lock, concurrent plan_update must not mutate running step"
+            );
+            let sr = until_step_dispatched(&primary, pr, 1).await;
+            let dr = dispatch_state(&primary, sr.dispatch_id.unwrap()).await;
+            assert!(
+                dr.prompt.contains("ORIGINAL_APPROVED_PROMPT")
+                    && !dr.prompt.contains("MUTATED_UNAPPROVED_PROMPT"),
+                "dispatched prompt must strictly match approved content: {}",
+                dr.prompt
+            );
+            assert_eq!(count_dispatches(&primary).await, dispatches_before + 1);
+        } else {
+            assert!(upd_res.ok, "if start failed, plan_update must have won");
+            assert_eq!(plan_row(&primary, pr).await.state, PlanState::Draft);
+            assert_eq!(count_dispatches(&primary).await, dispatches_before);
+        }
+    }
+
+    // 5. Concurrent `plan_update` vs `confirm:1`: dispatched content MUST match exact approved prompt!
+    for round in 0..3 {
+        let dispatches_before = count_dispatches(&primary).await;
+        let pr = create_single_step_plan(
+            &primary,
+            &format!("Race confirm {round}"),
+            json!({ "title": "Race step", "to": w, "mode": "chat", "prompt": "ORIGINAL_CONFIRMED_PROMPT" }),
+        )
+        .await;
+        psvc::update(
+            &primary.db.conn,
+            pr,
+            Some(&[PlanState::Draft]),
+            psvc::PlanWrite {
+                state: Some(PlanState::Running),
+                started_at: Some(Some(super::clock::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (nr, card_r) = plan_card(&primary, pr).await;
+        let step_av = card_r["plan"]["steps"][0]["approval_version"]
+            .as_str()
+            .expect("race step approval_version")
+            .to_string();
+
+        let (confirm_res, upd_res) = tokio::join!(
+            primary.act_on_notice_with_snapshot(nr.id, "confirm:1", None, Some(step_av)),
+            call(
+                &primary,
+                "plan_update",
+                json!({
+                    "plan_id": pr,
+                    "steps": [{ "id": 1, "prompt": "MUTATED_CONFIRM_PROMPT" }]
+                })
+            )
+        );
+        if confirm_res.is_ok() {
+            assert!(
+                !upd_res.ok,
+                "if confirm won under plan_lock, concurrent plan_update must not mutate running step"
+            );
+            let sr = until_step_dispatched(&primary, pr, 1).await;
+            let dr = dispatch_state(&primary, sr.dispatch_id.unwrap()).await;
+            assert!(
+                dr.prompt.contains("ORIGINAL_CONFIRMED_PROMPT")
+                    && !dr.prompt.contains("MUTATED_CONFIRM_PROMPT"),
+                "dispatched prompt must strictly match approved content: {}",
+                dr.prompt
+            );
+            assert_eq!(count_dispatches(&primary).await, dispatches_before + 1);
+        } else {
+            assert!(upd_res.ok, "if confirm failed, plan_update must have won");
+            let sr = plan_steps(&primary, pr).await.remove(0);
+            assert!(!sr.confirmed);
+            assert!(sr.dispatch_id.is_none());
+            assert_eq!(count_dispatches(&primary).await, dispatches_before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_missing_approval_version_never_uses_server_latest_card_for_cross_assistant_steps() {
+    use sea_orm::ConnectionTrait;
+
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let cfg_a = codex_gpt53_cfg();
+    let cfg_b = claude_opus4_cfg();
+    save_bot_work(&primary, w, &cfg_a, None).await;
+
+    // 1. Draft `start` with expect_approval_version = None MUST be rejected even after config changes A -> B.
+    let p1 = create_single_step_plan(
+        &primary,
+        "No version start",
+        json!({ "title": "Step 1", "to": w, "mode": "chat", "prompt": "Do work." }),
+    )
+    .await;
+    let (n1, _) = plan_card(&primary, p1).await;
+
+    save_bot_work(&primary, w, &cfg_b, None).await;
+
+    let no_ver_start = primary.act_on_notice(n1.id, "start").await;
+    assert!(
+        no_ver_start.is_err(),
+        "start with missing approval_version must be rejected for cross-assistant plan"
+    );
+    assert_eq!(
+        plan_row(&primary, p1).await.state,
+        PlanState::Draft,
+        "start with missing approval_version must never transition Draft -> Running"
+    );
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    // 2. Single-step `confirm:1` with expect_approval_version = None MUST be rejected EVEN AFTER
+    // the server has refreshed the card in DB to config B! (Exposes the P0 #2 server-card fallback bug!)
+    psvc::update(
+        &primary.db.conn,
+        p1,
+        Some(&[PlanState::Draft]),
+        psvc::PlanWrite {
+            state: Some(PlanState::Running),
+            started_at: Some(Some(super::clock::now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Bounce step 1 with a stale version so the server refreshes the card in DB to config B.
+    let _ = primary
+        .act_on_notice_with_snapshot(n1.id, "confirm:1", None, Some("stale-ver".into()))
+        .await;
+    let (_, refreshed_card_b) = plan_card(&primary, p1).await;
+    assert_eq!(
+        refreshed_card_b["plan"]["steps"][0]["agent_type"], "claude_code",
+        "server card in DB is now refreshed to config B"
+    );
+    // Now an old/stale client sends confirm:1 with NO version (`None`).
+    // Previously, card_step_snapshot_hash read config B off the server DB card and APPROVED config B!
+    let no_ver_confirm = primary.act_on_notice(n1.id, "confirm:1").await;
+    assert!(
+        no_ver_confirm.is_err(),
+        "confirm:1 with missing approval_version must NEVER fall back to server's refreshed card B!"
+    );
+    let st1 = plan_steps(&primary, p1).await.remove(0);
+    assert_eq!(st1.state, StepState::Pending);
+    assert!(!st1.confirmed);
+    assert!(st1.dispatch_id.is_none());
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    // 3. Legacy/old-data row with `work_snapshot: None`: missing or stale version requires refresh & re-confirm.
+    let p_leg = create_single_step_plan(
+        &primary,
+        "Legacy null snapshot",
+        json!({ "title": "Legacy step", "to": w, "mode": "chat", "prompt": "Legacy work." }),
+    )
+    .await;
+    let leg_step = plan_steps(&primary, p_leg).await.remove(0);
+    primary
+        .db
+        .conn
+        .execute_unprepared(&format!(
+            "UPDATE personal_agent_plan_step SET work_snapshot = NULL WHERE id = {}",
+            leg_step.id
+        ))
+        .await
+        .unwrap();
+    let (n_leg, _) = plan_card(&primary, p_leg).await;
+    let view_leg = primary.plan_view(p_leg).await.unwrap();
+    assert_eq!(view_leg.steps[0].work_snapshot_hash, None);
+    let no_ver_leg = primary.act_on_notice(n_leg.id, "start").await;
+    assert!(
+        no_ver_leg.is_err(),
+        "legacy row with missing approval_version must be rejected"
+    );
+    assert_eq!(plan_row(&primary, p_leg).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    // 4. Config unreadable (disabled / unset) AND real DB read failure -> cleanly rejected without transitioning state.
+    let p_unr = create_single_step_plan(
+        &primary,
+        "Unreadable and DB fail",
+        json!({ "title": "Need worker", "to": w, "mode": "chat", "prompt": "Run." }),
+    )
+    .await;
+    let (n_unr, card_unr) = plan_card(&primary, p_unr).await;
+    let av_unr = card_unr["plan"]["approval_version"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| "placeholder".into());
+
+    // 4a. Disabled work agent -> start rejected, stays Draft, 0 dispatches.
+    agent_on(&primary, AgentType::ClaudeCode, false).await;
+    let res_dis = primary
+        .act_on_notice_with_snapshot(n_unr.id, "start", None, Some(av_unr.clone()))
+        .await;
+    assert!(
+        res_dis.is_err(),
+        "start with disabled worker work agent must be rejected"
+    );
+    assert_eq!(plan_row(&primary, p_unr).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&primary).await, 0);
+    agent_on(&primary, AgentType::ClaudeCode, true).await;
+
+    // 4b. Real DB read failure on reading target bot during `start` -> cleanly rejected, stays Draft, 0 dispatches.
+    primary
+        .db
+        .conn
+        .execute_unprepared(
+            "PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; \
+             ALTER TABLE personal_agent RENAME TO personal_agent_hidden;",
+        )
+        .await
+        .unwrap();
+    let res_db_fail = primary
+        .act_on_notice_with_snapshot(n_unr.id, "start", None, Some(av_unr))
+        .await;
+    primary
+        .db
+        .conn
+        .execute_unprepared(
+            "ALTER TABLE personal_agent_hidden RENAME TO personal_agent; \
+             PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;",
+        )
+        .await
+        .unwrap();
+    assert!(
+        res_db_fail.is_err(),
+        "DB read failure during start must return Err cleanly"
+    );
+    assert_eq!(plan_row(&primary, p_unr).await.state, PlanState::Draft);
+    assert_eq!(count_dispatches(&primary).await, 0);
+
+    // 5. Ordinary non-cross-assistant plans (`self` and pure message `TargetKind::Bot, mode: None`)
+    // continue working with `expect_approval_version = None`.
+    primary
+        .apply_settings(&[
+            change("prefs.plans", json!("ask")),
+            change("prefs.messages", json!("ask")),
+        ])
+        .await
+        .unwrap();
+    let out_ord = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Ordinary plan", "steps": [
+            { "title": "Own chat", "to": "self", "mode": "chat", "prompt": "Self work." },
+            { "title": "Pure message", "to": w, "prompt": "Just ask worker." }
+        ] }),
+    )
+    .await;
+    assert!(out_ord.ok, "{}", out_ord.text);
+    let p_ord = out_ord.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n_ord, _) = plan_card(&primary, p_ord).await;
+    primary
+        .act_on_notice(n_ord.id, "start")
+        .await
+        .expect("ordinary non-cross-assistant plan must still allow start with None");
+    let ord_s1 = until_step_dispatched(&primary, p_ord, 1).await;
+    let ord_s2 = until_step_dispatched(&primary, p_ord, 2).await;
+    assert!(ord_s1.dispatch_id.is_some());
+    assert!(ord_s2.message_id.is_some());
+    assert!(ord_s2.dispatch_id.is_none());
 }
 
 #[tokio::test]
@@ -26584,6 +30486,136 @@ fn an_id_is_read_with_its_own_mark_only() {
     for given in [json!("i29"), json!("m29"), json!("t29"), json!("dd29"), json!("d"), json!(""), json!(null)] {
         assert_eq!(marked_id(&given, 'd'), None, "{given}");
     }
+}
+
+/// FIX-03 regression test: a single high-usage frame `(epoch=1, seq=5, used=90_000, size=100_000)`
+/// triggers normal auto-compaction at most once even after the 120s cooldown expires when no newer
+/// `UsageUpdate` frame arrives; queued owner messages are delivered without loss, streaks are not
+/// incremented by the stale frame, and a newer `seq=6` with identical numbers can still evaluate.
+#[tokio::test]
+async fn a_stale_high_usage_frame_does_not_retrigger_auto_compaction_after_cooldown() {
+    let (engine, _tmp) = configured().await;
+    engine
+        .save(PersonalAgentDraft {
+            settings: Some(PersonalAgentSettings {
+                auto_compact_percent: 70,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    engine
+        .apply_settings(&[change("prefs.flush", json!("off"))])
+        .await
+        .unwrap();
+
+    let seg = open_segment(&engine).await;
+    let (mut rx, state) = live_connection(&engine, seg, "pa-stale-compact").await;
+    {
+        let mut s = state.write().await;
+        s.usage_epoch = 1;
+        s.usage_seq = 5;
+        s.usage = Some(crate::acp::session_state::UsageInfo {
+            used: 90_000,
+            size: 100_000,
+        });
+    }
+
+    // Message 1 triggers the first (and only) auto-compaction on frame (1, 5).
+    let msg1 = engine
+        .send_owner_message("first question".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    engine.pump().await;
+    let (compact_prompt, compact_tok) = next_prompt(&mut rx).expect("first auto-compaction");
+    assert_eq!(compact_prompt, "/compact");
+    assert!(compact_tok.is_none());
+    start_prompt(&state, None).await;
+    // Compaction ends WITHOUT emitting a new UsageUpdate frame.
+    emit(&engine, &state, "pa-stale-compact", turn_complete("end_turn"), true).await;
+    assert_eq!(compaction_markers(&engine).await.len(), 1);
+
+    // Queued message 1 is delivered immediately after compaction (skip_compaction_once).
+    engine.pump().await;
+    let (delivery1, tok1) = next_prompt(&mut rx).expect("delivery of msg1");
+    assert!(tok1.is_some());
+    assert!(delivery1.contains("first question"), "{delivery1}");
+    start_prompt(&state, tok1.as_deref()).await;
+    emit(&engine, &state, "pa-stale-compact", text("Answer 1."), true).await;
+    emit(&engine, &state, "pa-stale-compact", turn_complete("end_turn"), true).await;
+    assert_eq!(
+        svc::get_row(&engine.db.conn, msg1.id).await.unwrap().unwrap().status,
+        Some(OwnerStatus::Answered)
+    );
+
+    // Advance virtual clock well past the 120s cooldown with NO new UsageUpdate frame.
+    let _shift = super::clock::TestClockShift::advance_secs(180);
+
+    // Message 2 must NOT re-trigger auto-compaction on stale frame (epoch=1, seq=5).
+    let msg2 = engine
+        .send_owner_message("second question".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    engine.pump().await;
+    let (delivery2, tok2) = next_prompt(&mut rx).expect("delivery of msg2");
+    assert_ne!(
+        delivery2, "/compact",
+        "stale usage frame (epoch=1, seq=5) must not re-trigger auto-compaction after cooldown"
+    );
+    assert!(tok2.is_some());
+    assert!(delivery2.contains("second question"), "{delivery2}");
+    start_prompt(&state, tok2.as_deref()).await;
+    emit(&engine, &state, "pa-stale-compact", text("Answer 2."), true).await;
+    emit(&engine, &state, "pa-stale-compact", turn_complete("end_turn"), true).await;
+
+    assert_eq!(
+        compaction_markers(&engine).await.len(),
+        1,
+        "normal auto-compaction must run at most once on the same stale frame"
+    );
+    assert_eq!(
+        svc::get_row(&engine.db.conn, msg2.id).await.unwrap().unwrap().status,
+        Some(OwnerStatus::Answered)
+    );
+    let seg_row = svc::get_segment(&engine.db.conn, seg).await.unwrap().unwrap();
+    let seg_state = SegmentState::parse(&seg_row.state);
+    assert!(!seg_row.auto_compact_paused);
+    assert_eq!(seg_state.streaks.ineffective, 0);
+    assert_eq!(seg_state.streaks.failures, 0);
+
+    // A genuinely newer frame (epoch=1, seq=6) with identical numbers CAN still evaluate once
+    // cooldown allows.
+    {
+        let mut s = state.write().await;
+        s.usage_seq = 6;
+        s.usage = Some(crate::acp::session_state::UsageInfo {
+            used: 90_000,
+            size: 100_000,
+        });
+    }
+    let msg3 = engine
+        .send_owner_message("third question".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    engine.pump().await;
+    let (compact_prompt2, _) = next_prompt(&mut rx).expect("second auto-compaction on seq=6");
+    assert_eq!(compact_prompt2, "/compact");
+    start_prompt(&state, None).await;
+    emit(&engine, &state, "pa-stale-compact", turn_complete("end_turn"), true).await;
+    assert_eq!(compaction_markers(&engine).await.len(), 2);
+
+    engine.pump().await;
+    let (delivery3, tok3) = next_prompt(&mut rx).expect("delivery of msg3");
+    assert!(tok3.is_some());
+    assert!(delivery3.contains("third question"), "{delivery3}");
+    start_prompt(&state, tok3.as_deref()).await;
+    emit(&engine, &state, "pa-stale-compact", text("Answer 3."), true).await;
+    emit(&engine, &state, "pa-stale-compact", turn_complete("end_turn"), true).await;
+    assert_eq!(
+        svc::get_row(&engine.db.conn, msg3.id).await.unwrap().unwrap().status,
+        Some(OwnerStatus::Answered)
+    );
 }
 
 /// Guidance for work under way (`guide`).

@@ -2011,11 +2011,18 @@ pub async fn personal_agent_notice_act_core(
     action: String,
     text: Option<String>,
     expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    expect_approval_version: Option<String>,
 ) -> Result<TimelineRow, AppCommandError> {
     let engine = engine(bot_id).await?;
     on_own_task(async move {
         engine
-            .act_on_notice_seen(notice_id, &action, text, expect_updated_at)
+            .act_on_notice_seen_with_approval_version(
+                notice_id,
+                &action,
+                text,
+                expect_updated_at,
+                expect_approval_version,
+            )
             .await
             .map_err(refusal)
     })
@@ -2870,8 +2877,17 @@ pub async fn personal_agent_notice_act(
     action: String,
     text: Option<String>,
     expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    expect_approval_version: Option<String>,
 ) -> Result<TimelineRow, AppCommandError> {
-    personal_agent_notice_act_core(bot_id, notice_id, action, text, expect_updated_at).await
+    personal_agent_notice_act_core(
+        bot_id,
+        notice_id,
+        action,
+        text,
+        expect_updated_at,
+        expect_approval_version,
+    )
+    .await
 }
 
 #[cfg(feature = "tauri-runtime")]

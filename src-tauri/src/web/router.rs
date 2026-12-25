@@ -699,6 +699,18 @@ pub fn build_router_with_srn(
             "/personal_agent_set_workdir",
             post(handlers::personal_agent::personal_agent_set_workdir),
         )
+        // ─── Project Team & Handoff (Scheme B) ───
+        .merge(handlers::project_team::router())
+        // ─── Agent & Model Unified Management Center (Scheme C) ───
+        .merge(handlers::model_policy::router())
+        // ─── Dev Workbench Deterministic Summary ───
+        .merge(handlers::dev_workbench::router())
+        // ─── 4-Layer Agent Memory & Member Experience ───
+        .merge(handlers::experience::router())
+        // ─── Encrypted Personal Knowledge Backup & Migration ───
+        .merge(handlers::knowledge_backup::router())
+        // ─── Remote Access & EasyTier Adapter ───
+        .merge(handlers::remote_access::router())
         .route(
             "/list_conversation_tags",
             post(handlers::conversation_tags::list_conversation_tags),

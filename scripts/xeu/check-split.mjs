@@ -24,6 +24,8 @@ const IDENTITY_FILES = new Set([
   "AGENTS.md",
   "CLAUDE.md",
   "XEU.md",
+  "scripts/xeu/check-split.mjs",
+  "CHANGELOG-xeu.md",
 ])
 
 /** 这些文件可能只改了一部分，要按内容判断。 */
@@ -35,7 +37,10 @@ const IDENTITY_PATTERNS = {
     /^\+\s*default-run\s*=/m,
     /^\+\s*\[\[bin\]\]/m,
   ],
-  "src-tauri/Cargo.lock": [/^\+name\s*=/m],
+  "src-tauri/Cargo.lock": [
+    /^\+name\s*=/m,
+    /^\+version = "\d+\.\d+\.\d+-xeu\.\d+"$/m,
+  ],
   "src-tauri/src/computer/agent.rs": [
     /^\+.*CODEG_EXECUTABLES/m,
     /^\+.*codeg-xeu/m,

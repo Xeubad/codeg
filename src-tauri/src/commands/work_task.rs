@@ -962,44 +962,43 @@ pub async fn work_task_diff_core(
     id: i32,
     file: Option<String>,
 ) -> Result<String, AppCommandError> {
-    let task = work_task_service::get_model(&db.conn, id)
-        .await
-        .map_err(AppCommandError::from)?;
-    let wt_id = task
-        .worktree_folder_id
-        .ok_or_else(|| AppCommandError::not_found("task has no worktree"))?;
-    let wt = get_folder_core(db, wt_id)
-        .await
-        .map_err(AppCommandError::from)?;
-    let base = crate::work_task::engine::branch_base(&wt.path, &task)
-        .await
-        .ok_or_else(|| AppCommandError::not_found("task has no recorded base"))?;
-    crate::work_task::git::diff_patch_with_untracked(&wt.path, &base, file.as_deref()).await
+    let (path, base) = task_diff_context(db, id).await?;
+    crate::work_task::git::diff_patch_with_untracked(&path, &base, file.as_deref()).await
 }
 
-/// The file list behind that diff — same base, same "uncommitted work counts"
-/// rule, so the drawer's list and the row's counters cannot tell two different
-/// stories about the same task.
+/// The list and patch must distinguish a clean tree from an unreadable comparison.
 pub async fn work_task_changed_files_core(
     db: &AppDatabase,
     id: i32,
 ) -> Result<Vec<WorkTaskChangedFile>, AppCommandError> {
-    let task = work_task_service::get_model(&db.conn, id)
+    let (path, base) = task_diff_context(db, id).await?;
+    crate::work_task::git::diff_numstat_with_untracked(&path, &base).await
+}
+
+async fn task_diff_context(db: &AppDatabase, id: i32) -> Result<(String, String), AppCommandError> {
+    let task = work_task_service::get_model(&db.conn, id).await?;
+    let wt_id = task.worktree_folder_id.ok_or_else(|| {
+        AppCommandError::not_found("task has no worktree")
+            .with_i18n("DevWorkbench.rightPane.missingWorktree", Default::default())
+    })?;
+    let wt = get_folder_core(db, wt_id).await?;
+    let base = crate::work_task::engine::branch_base(&wt.path, &task)
         .await
-        .map_err(AppCommandError::from)?;
-    let Some(wt_id) = task.worktree_folder_id else {
-        return Ok(vec![]);
+        .filter(|base| !base.trim().is_empty())
+        .ok_or_else(|| {
+            AppCommandError::not_found("task has no recorded base")
+                .with_i18n("DevWorkbench.rightPane.missingBaseline", Default::default())
+        })?;
+    // The same folder id can survive a manual checkout of another branch.
+    let changed = || {
+        AppCommandError::invalid_input("Task worktree no longer matches the recorded branch")
+            .with_i18n("DevWorkbench.rightPane.taskChanged", Default::default())
     };
-    if task.base_sha.is_none() && task.base_branch.is_none() {
-        return Ok(vec![]);
+    let branch = task.work_branch.as_deref().ok_or_else(changed)?;
+    if !crate::work_task::git::head_is_branch(&wt.path, branch).await? {
+        return Err(changed());
     }
-    let wt = get_folder_core(db, wt_id)
-        .await
-        .map_err(AppCommandError::from)?;
-    let Some(base) = crate::work_task::engine::branch_base(&wt.path, &task).await else {
-        return Ok(vec![]);
-    };
-    crate::work_task::git::diff_numstat_with_untracked(&wt.path, &base).await
+    Ok((wt.path, base))
 }
 
 /// What the task's worktree holds uncommitted — the files a delivery would
@@ -1534,6 +1533,30 @@ mod tests {
                 "prompt_blocks": [{ "type": "text", "text": "do the thing" }],
                 "agent_type": agent,
             }),
+        }
+    }
+
+    #[tokio::test]
+    async fn diff_and_file_list_report_missing_worktree_and_baseline() {
+        use sea_orm::ConnectionTrait;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/wt-diff-missing").await;
+        let task = work_task_service::create(&db.conn, draft(folder, "diff", None))
+            .await
+            .unwrap();
+        for key in [
+            "DevWorkbench.rightPane.missingWorktree",
+            "DevWorkbench.rightPane.missingBaseline",
+        ] {
+            let files = work_task_changed_files_core(&db, task.id)
+                .await
+                .expect_err("missing context");
+            let patch = work_task_diff_core(&db, task.id, None).await.unwrap_err();
+            assert_eq!(files.i18n_key.as_deref(), Some(key));
+            assert_eq!(patch.i18n_key, files.i18n_key);
+            db.conn.execute_unprepared(&format!(
+                "UPDATE work_task SET worktree_folder_id = {folder}, base_branch = NULL, base_sha = NULL WHERE id = {}", task.id
+            )).await.unwrap();
         }
     }
 

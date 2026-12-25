@@ -999,6 +999,13 @@ impl PersonalAgentEngine {
             label_snapshot: Some(work.label_snapshot),
             instructions: owner.work_instructions.clone().unwrap_or_default(),
             dispatcher: None,
+            base_branch: None,
+            base_sha: None,
+            allow_auto_merge: None,
+            team_id: None,
+            member_id: None,
+            role_key: None,
+            template_version: None,
         })
     }
 
@@ -2796,6 +2803,13 @@ impl PersonalAgentEngine {
             return false;
         };
         if task.delivery.is_some() {
+            return false;
+        }
+        if serde_json::from_str::<crate::models::WorkTaskConfig>(&task.config)
+            .ok()
+            .and_then(|c| c.allow_auto_merge)
+            == Some(false)
+        {
             return false;
         }
         crate::db::service::work_task_service::settings_get_effective(&self.db.conn, task.folder_id)
