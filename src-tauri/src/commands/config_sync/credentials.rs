@@ -76,7 +76,7 @@ mod store {
 #[cfg(test)]
 mod store {
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     fn map() -> &'static Mutex<HashMap<String, String>> {
@@ -87,12 +87,22 @@ mod store {
     /// Stands in for a denied keychain prompt or an unreadable `tokens.json`,
     /// the one failure the in-process map cannot produce on its own.
     static UNREADABLE: AtomicBool = AtomicBool::new(false);
+    static READ_COUNT: AtomicUsize = AtomicUsize::new(0);
 
     pub fn set_unreadable(unreadable: bool) {
         UNREADABLE.store(unreadable, Ordering::SeqCst);
     }
 
+    pub fn read_count() -> usize {
+        READ_COUNT.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_read_count() {
+        READ_COUNT.store(0, Ordering::SeqCst);
+    }
+
     pub fn get(name: &str) -> Result<Option<String>, String> {
+        READ_COUNT.fetch_add(1, Ordering::SeqCst);
         if UNREADABLE.load(Ordering::SeqCst) {
             return Err("simulated keyring read failure".to_string());
         }
@@ -143,6 +153,16 @@ pub fn test_guard_blocking() -> tokio::sync::MutexGuard<'static, ()> {
 pub fn unreadable_store() -> UnreadableStore {
     store::set_unreadable(true);
     UnreadableStore
+}
+
+#[cfg(test)]
+pub fn read_count() -> usize {
+    store::read_count()
+}
+
+#[cfg(test)]
+pub fn reset_read_count() {
+    store::reset_read_count();
 }
 
 #[cfg(test)]

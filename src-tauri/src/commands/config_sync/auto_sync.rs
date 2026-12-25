@@ -39,7 +39,8 @@ use sea_orm::DatabaseConnection;
 use serde::Serialize;
 
 use super::webdav_sync::{
-    load_settings, load_state_view, upload_snapshot_core, RemoteConflict, UploadRequest,
+    load_settings_without_secrets, load_state_view, upload_snapshot_core, RemoteConflict,
+    UploadRequest,
 };
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
@@ -130,56 +131,66 @@ pub async fn run_auto_sync_loop(
     let mut consecutive_failures: u32 = 0;
 
     loop {
-        let settings = load_settings(&conn).await;
-
-        if !should_attempt(
-            settings.enabled,
-            settings.auto_sync,
-            settings.is_configured(),
-            is_auto_sync_suppressed(),
-        ) {
-            // Still honour the configured interval so a user who re-enables
-            // sync does not wait out a stale backoff.
-            tokio::time::sleep(next_delay(settings.interval_minutes, 0)).await;
-            continue;
-        }
-
-        let request = UploadRequest {
-            automatic: true,
-            ..UploadRequest::default()
-        };
-        match upload_snapshot_core(&conn, &app_version, request).await {
-            Ok(outcome) => {
-                // A held-back upload is a decision waiting on the user, not a
-                // failure: backing off would only delay noticing it was resolved.
-                consecutive_failures = 0;
-                // Only announce what happened. A no-op tick would otherwise
-                // repaint "last synced" every few minutes with a timestamp
-                // nothing was written at.
-                if outcome.uploaded || outcome.conflict.is_some() {
-                    let state = load_state_view(&conn).await;
-                    emit_status(&emitter, &state.last_sync_at, &None, &state.conflict);
-                }
-            }
-            Err(err) => {
-                consecutive_failures = consecutive_failures.saturating_add(1);
-                tracing::warn!(
-                    "[CONFIG-SYNC] auto sync failed ({consecutive_failures} in a row): {}",
-                    err.message
-                );
-                let state = load_state_view(&conn).await;
-                emit_status(
-                    &emitter,
-                    &state.last_sync_at,
-                    &Some(err.message),
-                    &state.conflict,
-                );
-            }
-        }
-
-        let settings = load_settings(&conn).await;
-        tokio::time::sleep(next_delay(settings.interval_minutes, consecutive_failures)).await;
+        let delay =
+            run_auto_sync_tick(&conn, &emitter, &app_version, &mut consecutive_failures).await;
+        tokio::time::sleep(delay).await;
     }
+}
+
+pub(crate) async fn run_auto_sync_tick(
+    conn: &DatabaseConnection,
+    emitter: &EventEmitter,
+    app_version: &str,
+    consecutive_failures: &mut u32,
+) -> Duration {
+    let settings = load_settings_without_secrets(conn).await;
+
+    if !should_attempt(
+        settings.enabled,
+        settings.auto_sync,
+        settings.is_configured(),
+        is_auto_sync_suppressed(),
+    ) {
+        // Still honour the configured interval so a user who re-enables
+        // sync does not wait out a stale backoff.
+        return next_delay(settings.interval_minutes, 0);
+    }
+
+    let request = UploadRequest {
+        automatic: true,
+        ..UploadRequest::default()
+    };
+    match upload_snapshot_core(conn, app_version, request).await {
+        Ok(outcome) => {
+            // A held-back upload is a decision waiting on the user, not a
+            // failure: backing off would only delay noticing it was resolved.
+            *consecutive_failures = 0;
+            // Only announce what happened. A no-op tick would otherwise
+            // repaint "last synced" every few minutes with a timestamp
+            // nothing was written at.
+            if outcome.uploaded || outcome.conflict.is_some() {
+                let state = load_state_view(conn).await;
+                emit_status(emitter, &state.last_sync_at, &None, &state.conflict);
+            }
+        }
+        Err(err) => {
+            *consecutive_failures = consecutive_failures.saturating_add(1);
+            tracing::warn!(
+                "[CONFIG-SYNC] auto sync failed ({consecutive_failures} in a row): {}",
+                err.message
+            );
+            let state = load_state_view(conn).await;
+            emit_status(
+                emitter,
+                &state.last_sync_at,
+                &Some(err.message),
+                &state.conflict,
+            );
+        }
+    }
+
+    let settings = load_settings_without_secrets(conn).await;
+    next_delay(settings.interval_minutes, *consecutive_failures)
 }
 
 fn emit_status(
@@ -266,5 +277,59 @@ mod tests {
             ..blank
         }
         .is_configured());
+    }
+
+    #[tokio::test]
+    async fn skipped_auto_sync_ticks_never_read_credentials() {
+        use super::super::credentials;
+        use super::super::webdav_sync::CONFIG_SYNC_SETTINGS_KEY;
+        use crate::db::service::app_metadata_service;
+        use crate::db::test_helpers::fresh_in_memory_db;
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        let _guard = credentials::test_guard().await;
+        let db = fresh_in_memory_db().await;
+        let emitter = EventEmitter::test_web_only(Arc::new(WebEventBroadcaster::new()));
+
+        for raw in [
+            r#"{"enabled":false,"serverUrl":"https://dav.example.com/dav","username":"alice","remoteDir":"codeg","profile":"work","autoSync":true,"intervalMinutes":7}"#,
+            r#"{"enabled":true,"serverUrl":"https://dav.example.com/dav","username":"alice","remoteDir":"codeg","profile":"work","autoSync":false,"intervalMinutes":7}"#,
+            r#"{"enabled":true,"serverUrl":"   ","username":"alice","remoteDir":"codeg","profile":"work","autoSync":true,"intervalMinutes":7}"#,
+        ] {
+            app_metadata_service::upsert_value(&db.conn, CONFIG_SYNC_SETTINGS_KEY, raw)
+                .await
+                .expect("seed settings row");
+
+            credentials::reset_read_count();
+            let mut failures = 3;
+            let delay = run_auto_sync_tick(&db.conn, &emitter, "0.52.0-xeu.6", &mut failures).await;
+
+            assert_eq!(delay, Duration::from_secs(7 * 60));
+            assert_eq!(
+                credentials::read_count(),
+                0,
+                "a skipped auto-sync tick must not touch the credential store"
+            );
+        }
+
+        // Even a fully enabled + configured row must not touch credentials
+        // while auto-sync is suppressed (e.g. during import/restore).
+        app_metadata_service::upsert_value(
+            &db.conn,
+            CONFIG_SYNC_SETTINGS_KEY,
+            r#"{"enabled":true,"serverUrl":"https://dav.example.com/dav","username":"alice","remoteDir":"codeg","profile":"work","autoSync":true,"intervalMinutes":9}"#,
+        )
+        .await
+        .expect("seed enabled settings row");
+        credentials::reset_read_count();
+        let _suppress = suppress_auto_sync();
+        let mut failures = 2;
+        let delay = run_auto_sync_tick(&db.conn, &emitter, "0.52.0-xeu.6", &mut failures).await;
+        assert_eq!(delay, Duration::from_secs(9 * 60));
+        assert_eq!(
+            credentials::read_count(),
+            0,
+            "a suppressed auto-sync tick must not touch the credential store"
+        );
     }
 }
