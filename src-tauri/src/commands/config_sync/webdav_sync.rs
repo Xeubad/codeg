@@ -351,16 +351,18 @@ pub(super) fn sync_lock() -> &'static Mutex<()> {
 
 // ─── settings persistence ─────────────────────────────────────────────
 
-/// Never fails: a row this build cannot parse degrades to defaults (sync off)
-/// rather than breaking the settings page. The secrets are read from the
-/// keyring and grafted on; the row itself holds none.
-pub async fn load_settings(conn: &DatabaseConnection) -> ConfigSyncSettings {
+/// Parse the stored JSON row without touching the credential store. Returns
+/// `None` when no row has been saved yet or the DB read failed. Any legacy
+/// plaintext password carried by an older row is stripped out and returned
+/// separately so callers that only inspect scheduling flags never hold or
+/// migrate secrets.
+async fn load_stored_settings(conn: &DatabaseConnection) -> Option<(ConfigSyncSettings, String)> {
     let raw = match app_metadata_service::get_value(conn, CONFIG_SYNC_SETTINGS_KEY).await {
         Ok(Some(raw)) => raw,
-        Ok(None) => return ConfigSyncSettings::default(),
+        Ok(None) => return None,
         Err(err) => {
             tracing::warn!("[CONFIG-SYNC] failed to read sync settings: {err}");
-            return ConfigSyncSettings::default();
+            return None;
         }
     };
     let mut settings = match serde_json::from_str::<ConfigSyncSettings>(&raw) {
@@ -370,9 +372,31 @@ pub async fn load_settings(conn: &DatabaseConnection) -> ConfigSyncSettings {
             ConfigSyncSettings::default()
         }
     };
+    let legacy_password = std::mem::take(&mut settings.password);
+    settings.passphrase.clear();
+    Some((settings, legacy_password))
+}
+
+/// Read only the non-secret settings row (enabled, auto_sync, server_url,
+/// interval_minutes, etc.) without touching the credential store. Used by the
+/// background auto-sync loop to avoid polling secrets when sync is off or
+/// unconfigured.
+pub async fn load_settings_without_secrets(conn: &DatabaseConnection) -> ConfigSyncSettings {
+    load_stored_settings(conn)
+        .await
+        .map(|(settings, _)| settings)
+        .unwrap_or_default()
+}
+
+/// Never fails: a row this build cannot parse degrades to defaults (sync off)
+/// rather than breaking the settings page. The secrets are read from the
+/// keyring and grafted on; the row itself holds none.
+pub async fn load_settings(conn: &DatabaseConnection) -> ConfigSyncSettings {
+    let Some((mut settings, legacy_password)) = load_stored_settings(conn).await else {
+        return ConfigSyncSettings::default();
+    };
 
     // Whatever the row still carries is a pre-keyring leftover.
-    let legacy_password = std::mem::take(&mut settings.password);
     settings.password = credentials::load(WEBDAV_PASSWORD);
     settings.passphrase = credentials::load(SNAPSHOT_PASSPHRASE);
 
